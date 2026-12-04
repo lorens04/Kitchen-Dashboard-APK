@@ -1,0 +1,6798 @@
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import {
+  LayoutDashboard,
+  Package,
+  PackagePlus,
+  Utensils,
+  Scale,
+  ClipboardCheck,
+  Search,
+  Plus,
+  Trash2,
+  Edit3,
+  X,
+  Check,
+  CheckCircle2,
+  AlertTriangle,
+  Calendar,
+  Clock,
+  Info,
+  LogOut,
+  UserCheck,
+  Camera,
+  Sparkles,
+  FileSpreadsheet,
+  Eye,
+  Crop,
+  ChevronDown,
+  Lock,
+  Coffee,
+  BarChart3,
+  Download,
+  UserCog,
+  ShieldCheck,
+  RefreshCw,
+  RotateCcw,
+  Database,
+  KeyRound,
+} from 'lucide-react';
+
+// ============================================================================
+// 1. KONFIGURASI SUPABASE & GEMINI API KEY (TEMPEL KUNCI ANDA DI SINI)
+// ============================================================================
+
+// Ganti kedua nilai Supabase di bawah ini dengan Project URL & Anon Public Key Anda:
+const HARDCODED_SUPABASE_URL = 'https://nvispglwegtipoudgsck.supabase.co';
+const HARDCODED_SUPABASE_ANON_KEY = 'sb_publishable_yRbMPRJ9dpqfdJw1TLRrtQ_vGvhmBgV';
+
+// Opsional: Tempel Gemini API Key gratis (dari https://aistudio.google.com/apikey)
+// agar fitur Scan Foto Otomatis (Daftar Stok, Barang Masuk, Pemakaian Shift) langsung aktif
+// di localhost maupun setelah online di Vercel/Netlify:
+const HARDCODED_GEMINI_API_KEY = 'AQ.Ab8RN6KPR8KxyAzlhTYFudXp2MQnhAW3xAydziYoGVfNA0O4KA';
+
+const getEnvVar = (key) => {
+  try {
+    if (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env[key]) {
+      return import.meta.env[key];
+    }
+  } catch (_) {}
+  try {
+    if (typeof process !== 'undefined' && process.env && process.env[key]) {
+      return process.env[key];
+    }
+  } catch (_) {}
+  return '';
+};
+
+const getActiveGeminiApiKey = () => {
+  const envKey = getEnvVar('VITE_GEMINI_API_KEY') || HARDCODED_GEMINI_API_KEY;
+  if (envKey && envKey.trim() && !envKey.includes('GANTI-DENGAN')) {
+    return envKey.trim();
+  }
+  try {
+    const saved = window.localStorage.getItem('apk_salatiga_gemini_api_key');
+    if (saved && saved.trim()) return saved.trim();
+  } catch (_) {}
+  return '';
+};
+
+const SUPABASE_URL = (getEnvVar('VITE_SUPABASE_URL') || HARDCODED_SUPABASE_URL).trim();
+const SUPABASE_ANON_KEY = (
+  getEnvVar('VITE_SUPABASE_ANON_KEY') || HARDCODED_SUPABASE_ANON_KEY
+).trim();
+
+const IS_SUPABASE_CONFIGURED =
+  SUPABASE_URL.startsWith('https://') &&
+  !SUPABASE_URL.includes('GANTI-DENGAN-PROJECT-ID-ANDA') &&
+  SUPABASE_ANON_KEY.length > 20 &&
+  !SUPABASE_ANON_KEY.includes('GANTI-DENGAN-ANON-PUBLIC-KEY-ANDA');
+
+// Lightweight zero-dependency Supabase Auth + PostgREST + RPC client
+function createSupabaseRestClient(baseUrl, anonKey, options = {}) {
+  const cleanUrl = String(baseUrl || '').replace(/\/+$/, '');
+  const persist = options?.auth?.persistSession !== false;
+  const storageKey = `sb-${cleanUrl.replace(/[^a-z0-9]/gi, '')}-auth-token`;
+  let memorySession = null;
+  const listeners = new Set();
+
+  const getStoredSession = () => {
+    if (!persist) return memorySession;
+    try {
+      const raw = window.localStorage.getItem(storageKey);
+      return raw ? JSON.parse(raw) : null;
+    } catch (_) {
+      return memorySession;
+    }
+  };
+
+  const setStoredSession = (session, eventName = 'SIGNED_IN') => {
+    memorySession = session;
+    if (persist) {
+      try {
+        if (session) {
+          window.localStorage.setItem(storageKey, JSON.stringify(session));
+        } else {
+          window.localStorage.removeItem(storageKey);
+        }
+      } catch (_) {}
+    }
+    listeners.forEach((cb) => {
+      try {
+        cb(eventName, session);
+      } catch (_) {}
+    });
+  };
+
+  const getHeaders = (extra = {}) => {
+    const session = getStoredSession();
+    const token = session?.access_token || anonKey;
+    return {
+      apikey: anonKey,
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      ...extra,
+    };
+  };
+
+  const auth = {
+    async getSession() {
+      return { data: { session: getStoredSession() }, error: null };
+    },
+    onAuthStateChange(callback) {
+      listeners.add(callback);
+      return {
+        data: {
+          subscription: {
+            unsubscribe: () => listeners.delete(callback),
+          },
+        },
+      };
+    },
+    async signInWithPassword({ email, password }) {
+      const res = await fetch(`${cleanUrl}/auth/v1/token?grant_type=password`, {
+        method: 'POST',
+        headers: { apikey: anonKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        return {
+          data: { user: null, session: null },
+          error: { message: json.error_description || json.msg || 'Invalid login credentials' },
+        };
+      }
+      const session = {
+        access_token: json.access_token,
+        refresh_token: json.refresh_token,
+        user: json.user,
+      };
+      setStoredSession(session, 'SIGNED_IN');
+      return { data: { user: json.user, session }, error: null };
+    },
+    async signUp({ email, password, options: signUpOpts = {} }) {
+      const res = await fetch(`${cleanUrl}/auth/v1/signup`, {
+        method: 'POST',
+        headers: { apikey: anonKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password, data: signUpOpts.data || {} }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        return {
+          data: { user: null, session: null },
+          error: { message: json.msg || json.error_description || 'Gagal mendaftarkan akun' },
+        };
+      }
+      const userObj = json.user || json;
+      if (persist && json.access_token) {
+        setStoredSession(
+          { access_token: json.access_token, refresh_token: json.refresh_token, user: userObj },
+          'SIGNED_IN'
+        );
+      }
+      return { data: { user: userObj, session: json.access_token ? json : null }, error: null };
+    },
+    async signOut() {
+      const session = getStoredSession();
+      if (session?.access_token) {
+        try {
+          await fetch(`${cleanUrl}/auth/v1/logout`, {
+            method: 'POST',
+            headers: getHeaders(),
+          });
+        } catch (_) {}
+      }
+      setStoredSession(null, 'SIGNED_OUT');
+      return { error: null };
+    },
+  };
+
+  const from = (table) => {
+    const state = {
+      method: 'GET',
+      selectCols: '*',
+      filters: [],
+      orderBy: null,
+      limitCount: null,
+      body: null,
+      prefer: [],
+      expectSingle: false,
+      maybeSingle: false,
+    };
+
+    const builder = {
+      select(cols = '*') {
+        state.selectCols = cols.replace(/\s+/g, '');
+        if (state.method !== 'GET') {
+          state.prefer.push('return=representation');
+        }
+        return builder;
+      },
+      insert(rows) {
+        state.method = 'POST';
+        state.body = rows;
+        return builder;
+      },
+      upsert(rows, opts = {}) {
+        state.method = 'POST';
+        state.body = rows;
+        state.prefer.push('resolution=merge-duplicates');
+        if (opts.onConflict) {
+          state.filters.push(`on_conflict=${encodeURIComponent(opts.onConflict)}`);
+        }
+        return builder;
+      },
+      update(patch) {
+        state.method = 'PATCH';
+        state.body = patch;
+        return builder;
+      },
+      delete() {
+        state.method = 'DELETE';
+        return builder;
+      },
+      eq(col, val) {
+        state.filters.push(`${encodeURIComponent(col)}=eq.${encodeURIComponent(val)}`);
+        return builder;
+      },
+      in(col, vals) {
+        const list = (vals || []).map((v) => `"${String(v).replace(/"/g, '\\"')}"`).join(',');
+        state.filters.push(`${encodeURIComponent(col)}=in.(${encodeURIComponent(list)})`);
+        return builder;
+      },
+      order(col, { ascending = true } = {}) {
+        state.orderBy = `${encodeURIComponent(col)}.${ascending ? 'asc' : 'desc'}`;
+        return builder;
+      },
+      limit(n) {
+        state.limitCount = n;
+        return builder;
+      },
+      single() {
+        state.expectSingle = true;
+        return builder;
+      },
+      maybeSingle() {
+        state.maybeSingle = true;
+        return builder;
+      },
+      async _execute() {
+        const params = [];
+        if (state.selectCols) params.push(`select=${state.selectCols}`);
+        params.push(...state.filters);
+        if (state.orderBy) params.push(`order=${state.orderBy}`);
+        if (state.limitCount !== null) params.push(`limit=${state.limitCount}`);
+
+        const url = `${cleanUrl}/rest/v1/${table}${params.length ? `?${params.join('&')}` : ''}`;
+        const extraHeaders = {};
+        if (state.prefer.length > 0) {
+          extraHeaders.Prefer = state.prefer.join(',');
+        }
+
+        const res = await fetch(url, {
+          method: state.method,
+          headers: getHeaders(extraHeaders),
+          body: state.body !== null ? JSON.stringify(state.body) : undefined,
+        });
+
+        const text = await res.text();
+        let data = null;
+        try {
+          data = text ? JSON.parse(text) : null;
+        } catch (_) {
+          data = text;
+        }
+
+        if (!res.ok) {
+          return {
+            data: null,
+            error: {
+              message: data?.message || data?.error || `HTTP ${res.status}`,
+              code: data?.code || String(res.status),
+            },
+          };
+        }
+
+        if (state.expectSingle || state.maybeSingle) {
+          const item = Array.isArray(data) ? data[0] ?? null : data;
+          if (state.expectSingle && !item) {
+            return { data: null, error: { message: 'Row not found', code: 'PGRST116' } };
+          }
+          return { data: item, error: null };
+        }
+
+        return { data, error: null };
+      },
+      then(resolve, reject) {
+        return builder._execute().then(resolve, reject);
+      },
+    };
+
+    return builder;
+  };
+
+  const rpc = async (fnName, params = {}) => {
+    const res = await fetch(`${cleanUrl}/rest/v1/rpc/${fnName}`, {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify(params),
+    });
+    const text = await res.text();
+    let data = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch (_) {
+      data = text;
+    }
+    if (!res.ok) {
+      return {
+        data: null,
+        error: { message: data?.message || data?.error || `RPC ${fnName} gagal` },
+      };
+    }
+    return { data, error: null };
+  };
+
+  return { auth, from, rpc };
+}
+
+const PRESET_STAFF_ACCOUNTS = [
+  {
+    id: 'preset-aurel',
+    username: 'aurel',
+    email: 'aurel@anakpanahkopi.co.id',
+    name: 'Aurel',
+    role: 'Admin',
+    accessLabel: 'Akses Penuh',
+    pin: '1111',
+    canApproveAudit: true,
+    canManageAccounts: true,
+    allowedMenus: ['dashboard', 'grafik', 'stok', 'masuk', 'pemakaian', 'evaluasi', 'opname'],
+  },
+  {
+    id: 'preset-zaidan',
+    username: 'zaidan',
+    email: 'zaidan@anakpanahkopi.co.id',
+    name: 'Zaidan',
+    role: 'Head Kitchen',
+    accessLabel: 'Akses Penuh',
+    pin: '2222',
+    canApproveAudit: true,
+    canManageAccounts: true,
+    allowedMenus: ['dashboard', 'grafik', 'stok', 'masuk', 'pemakaian', 'evaluasi', 'opname'],
+  },
+  {
+    id: 'preset-rico',
+    username: 'rico',
+    email: 'rico@anakpanahkopi.co.id',
+    name: 'Rico',
+    role: 'Kapten Kitchen',
+    accessLabel: 'Operasional + Lihat Audit',
+    pin: '3333',
+    canApproveAudit: false,
+    canManageAccounts: false,
+    allowedMenus: ['dashboard', 'grafik', 'stok', 'masuk', 'pemakaian', 'evaluasi', 'opname'],
+  },
+  {
+    id: 'preset-loren',
+    username: 'loren',
+    email: 'loren@anakpanahkopi.co.id',
+    name: 'Loren',
+    role: 'Senior Kitchen',
+    accessLabel: 'Operasional + Lihat Audit',
+    pin: '4444',
+    canApproveAudit: false,
+    canManageAccounts: false,
+    allowedMenus: ['dashboard', 'grafik', 'stok', 'masuk', 'pemakaian', 'evaluasi', 'opname'],
+  },
+  {
+    id: 'preset-danddy',
+    username: 'danddy',
+    email: 'danddy@anakpanahkopi.co.id',
+    name: 'Danddy',
+    role: 'Junior Kitchen',
+    accessLabel: 'Operasional + Lihat Audit',
+    pin: '5555',
+    canApproveAudit: false,
+    canManageAccounts: false,
+    allowedMenus: ['dashboard', 'grafik', 'stok', 'masuk', 'pemakaian', 'evaluasi', 'opname'],
+  },
+];
+
+// ============================================================================
+// 2. KONSTANTA, HAK AKSES & KATALOG REFERENSI APK SALATIGA
+// ============================================================================
+
+const CATEGORIES = ['Basah', 'Kering'];
+
+const UNIT_OPTIONS = ['pcs', 'kg', 'g', 'L', 'ml', 'pack', 'box', 'btl', 'porsi', 'slice', 'loyang'];
+
+const ALL_MENU_PERMISSIONS = [
+  { id: 'dashboard', label: 'Dashboard' },
+  { id: 'grafik', label: 'Grafik Pemakaian' },
+  { id: 'stok', label: 'Daftar Stok' },
+  { id: 'masuk', label: 'Barang Masuk' },
+  { id: 'pemakaian', label: 'Pemakaian Shift' },
+  { id: 'evaluasi', label: 'Evaluasi Mingguan' },
+  { id: 'opname', label: 'Stock Opname' },
+];
+
+const APK_SALATIGA_SEED_CATALOG = [
+  { itemCode: 'PF-POU-GPK-001', name: 'AYAM GEPREK', category: 'Basah', unit: 'pcs', minStock: 15 },
+  { itemCode: 'PF-POU-KMS-001', name: 'AYAM KREMES', category: 'Basah', unit: 'pcs', minStock: 15 },
+  { itemCode: 'PF-POU-MDU-001', name: 'AYAM MADU', category: 'Basah', unit: 'pcs', minStock: 15 },
+  { itemCode: 'PF-BEF-DBD-001', name: 'BEEF DABU DABU', category: 'Basah', unit: 'pcs', minStock: 10 },
+  { itemCode: 'PF-BEF-MRG-001', name: 'BEEF MARANGGI', category: 'Basah', unit: 'pcs', minStock: 10 },
+  { itemCode: 'PF-BEF-PTY-001', name: 'BEEF PATTY', category: 'Basah', unit: 'pcs', minStock: 10 },
+  { itemCode: 'PF-BEF-PLN-100', name: 'BEEF PLAN @100g', category: 'Basah', unit: 'pcs', minStock: 10 },
+  { itemCode: 'BK-BRG-BUN-001', name: 'BURGER BUN', category: 'Kering', unit: 'pcs', minStock: 15 },
+  { itemCode: 'PF-POU-CHP-050', name: 'CHICKEN CHOP @50G', category: 'Basah', unit: 'pcs', minStock: 10 },
+  { itemCode: 'PF-POU-CHP-100', name: 'CHICKEN CHOP @100G', category: 'Basah', unit: 'pcs', minStock: 10 },
+  { itemCode: 'PF-POU-CHP-150', name: 'CHICKEN CHOP @150G', category: 'Basah', unit: 'pcs', minStock: 10 },
+  { itemCode: 'PF-POU-KTS-001', name: 'CHICKEN KATSU', category: 'Basah', unit: 'pcs', minStock: 15 },
+  { itemCode: 'PF-POU-LEG-050', name: 'CHICKEN LEG @50G', category: 'Basah', unit: 'pcs', minStock: 10 },
+  { itemCode: 'PF-POU-SHL-080', name: 'CHICKEN SHILLIN @80G', category: 'Basah', unit: 'pcs', minStock: 10 },
+  { itemCode: 'PF-POU-SLT-001', name: 'CHICKEN SALTED', category: 'Basah', unit: 'pcs', minStock: 10 },
+  { itemCode: 'PF-POU-WNG-001', name: 'CHICKEN WING', category: 'Basah', unit: 'pcs', minStock: 15 },
+  { itemCode: 'PF-SFD-CMH-001', name: 'CUMI HITAM', category: 'Basah', unit: 'pcs', minStock: 10 },
+  { itemCode: 'PF-SFD-CMP-003', name: 'CUMI PLATER @3PCS', category: 'Basah', unit: 'pcs', minStock: 10 },
+  { itemCode: 'PF-BEF-SBT-001', name: 'DAGING SOTO BETAWI', category: 'Basah', unit: 'pcs', minStock: 10 },
+  { itemCode: 'PF-SFD-DRI-050', name: 'DORI @50G', category: 'Basah', unit: 'pcs', minStock: 10 },
+  { itemCode: 'PF-SFD-FBL-001', name: 'FISH BALL', category: 'Basah', unit: 'pcs', minStock: 15 },
+  { itemCode: 'D-VGE-FFS-072', name: 'FRENCH FRIES @72G', category: 'Kering', unit: 'pcs', minStock: 15 },
+  { itemCode: 'D-VGE-FFS-166', name: 'FRENCH FRIES @166G', category: 'Kering', unit: 'pcs', minStock: 15 },
+  { itemCode: 'RF-DRY-MOZ-020', name: 'MOZZARELA @20G', category: 'Basah', unit: 'pcs', minStock: 15 },
+  { itemCode: 'RF-DRY-KJS-001', name: 'KEJU SLICE', category: 'Basah', unit: 'pcs', minStock: 15 },
+  { itemCode: 'SC-BLG-KTC-001', name: 'SAUCE BOLOGNAISE', category: 'Basah', unit: 'pcs', minStock: 10 },
+  { itemCode: 'SC-TLR-ASN-001', name: 'SAUCE TELUR ASIN', category: 'Basah', unit: 'pcs', minStock: 10 },
+  { itemCode: 'PF-BEF-SUP-001', name: 'SUP IGA', category: 'Basah', unit: 'pcs', minStock: 8 },
+  { itemCode: 'BK-TST-WHT-001', name: 'TOAST WHITE', category: 'Kering', unit: 'slice', minStock: 15 },
+  { itemCode: 'BK-TST-SND-001', name: 'TOAST SENDWITCH', category: 'Kering', unit: 'slice', minStock: 15 },
+  { itemCode: 'BK-TRT-CRN-001', name: 'TORTILA CORN', category: 'Kering', unit: 'pack', minStock: 8 },
+  { itemCode: 'D-PST-SPG-001', name: 'SPAGETTIE', category: 'Kering', unit: 'pcs', minStock: 10 },
+  { itemCode: 'D-PST-PNE-001', name: 'PENNE', category: 'Kering', unit: 'pcs', minStock: 10 },
+  { itemCode: 'BK-PZA-CRN-001', name: 'PIZZA CARNIVORE', category: 'Basah', unit: 'loyang', minStock: 5 },
+  { itemCode: 'BK-PZA-MRG-001', name: 'PIZZA MARGARETA', category: 'Basah', unit: 'loyang', minStock: 5 },
+  { itemCode: 'PF-SMK-BEF-001', name: 'SMOOKED BEEF', category: 'Basah', unit: 'pack', minStock: 8 },
+  { itemCode: 'PF-SOS-BEF-500', name: 'SOSIS BEEF @500G', category: 'Basah', unit: 'pcs', minStock: 8 },
+  { itemCode: 'PF-SOS-BEF-1000', name: 'SOSIS BEEF @1000G', category: 'Basah', unit: 'pcs', minStock: 8 },
+  { itemCode: 'SC-BRW-BTR-001', name: 'SAUCE BROWN BUTTER', category: 'Basah', unit: 'pack', minStock: 8 },
+  { itemCode: 'TP-CRM-ONI-001', name: 'CARAMELIZE ONION', category: 'Basah', unit: 'pack', minStock: 8 },
+  { itemCode: 'BM-MIX-NSG-001', name: 'MIX NASGOR', category: 'Basah', unit: 'pack', minStock: 8 },
+  { itemCode: 'SC-BBQ-WNG-001', name: 'SAUCE BBQ WING', category: 'Basah', unit: 'pack', minStock: 8 },
+  { itemCode: 'SC-KRE-KTC-001', name: 'SAUCE KARE', category: 'Basah', unit: 'pack', minStock: 8 },
+  { itemCode: 'SC-CHS-KTC-001', name: 'SAUCE CHEESE', category: 'Basah', unit: 'pack', minStock: 8 },
+  { itemCode: 'PS-STO-BTW-001', name: 'PASTE SOTO BETAWI', category: 'Basah', unit: 'pack', minStock: 6 },
+  { itemCode: 'TP-MIX-KTC-001', name: 'TEPUNG MIX', category: 'Kering', unit: 'pack', minStock: 8 },
+  { itemCode: 'BM-MDU-KTC-001', name: 'MADU', category: 'Basah', unit: 'pack', minStock: 5 },
+  { itemCode: 'SC-BCH-KTC-001', name: 'SAUCE BECHAMEL', category: 'Basah', unit: 'pack', minStock: 6 },
+  { itemCode: 'TP-KSR-KTC-001', name: 'TEPUNG KASAR', category: 'Kering', unit: 'pack', minStock: 8 },
+  { itemCode: 'BH-BRS-KTC-001', name: 'BERAS', category: 'Kering', unit: 'kg', minStock: 15 },
+  { itemCode: 'DR-CKG-CRM-001', name: 'COOKING CREAM', category: 'Basah', unit: 'btl', minStock: 6 },
+  { itemCode: 'BM-MIX-CHL-001', name: 'MIX CHILLI', category: 'Kering', unit: 'pack', minStock: 6 },
+  { itemCode: 'BM-GRM-NGH-001', name: 'GARAM NGOHYONG', category: 'Kering', unit: 'pack', minStock: 5 },
+  { itemCode: 'BM-MIX-NGH-001', name: 'MIX NGOHIYONG', category: 'Kering', unit: 'pack', minStock: 5 },
+  { itemCode: 'SN-CML-KTC-001', name: 'CIMOL', category: 'Basah', unit: 'pcs', minStock: 15 },
+  { itemCode: 'SN-CRG-KTC-001', name: 'CIRENG', category: 'Basah', unit: 'pcs', minStock: 15 },
+  { itemCode: 'SN-STG-KTC-001', name: 'SOTONG', category: 'Basah', unit: 'pcs', minStock: 15 },
+  { itemCode: 'SN-GYZ-KTC-001', name: 'GYOZA', category: 'Basah', unit: 'pcs', minStock: 15 },
+];
+
+function getTodayIso() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+async function scanImageWithGemini(dataUrl, promptText, responseSchema = null) {
+  const apiKey = getActiveGeminiApiKey();
+  if (!apiKey) {
+    throw new Error('MISSING_GEMINI_KEY');
+  }
+
+  const base64Data = dataUrl.split(',')[1] || '';
+  const mimeMatch = dataUrl.match(/^data:(.*?);base64,/);
+  const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+
+  const generationConfig = {
+    responseMimeType: 'application/json',
+  };
+  if (responseSchema) {
+    generationConfig.responseSchema = responseSchema;
+  }
+
+  const candidateModels = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-3-flash-preview'];
+  let lastError = null;
+
+  for (const modelName of candidateModels) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const response = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [
+                {
+                  role: 'user',
+                  parts: [
+                    { text: promptText },
+                    {
+                      inlineData: {
+                        mimeType,
+                        data: base64Data,
+                      },
+                    },
+                  ],
+                },
+              ],
+              generationConfig,
+            }),
+          }
+        );
+
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          const apiMsg = data?.error?.message || `HTTP ${response.status}`;
+          if (response.status === 400 || response.status === 403) {
+            throw new Error(`API Key Gemini tidak valid atau ditolak: ${apiMsg}`);
+          }
+          throw new Error(apiMsg);
+        }
+
+        const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+        const cleaned = rawText.replace(/```json|```/g, '').trim();
+        return JSON.parse(cleaned);
+      } catch (err) {
+        lastError = err;
+        if (String(err.message || '').includes('API Key Gemini tidak valid')) {
+          throw err;
+        }
+        await new Promise((r) => setTimeout(r, 700));
+      }
+    }
+  }
+  throw lastError || new Error('Gagal memproses foto dengan Gemini.');
+}
+
+function GeminiApiKeyModal({ onClose, onSaved }) {
+  const [keyInput, setKeyInput] = useState(() => getActiveGeminiApiKey());
+
+  const handleSave = (e) => {
+    e.preventDefault();
+    const cleaned = keyInput.trim();
+    if (!cleaned) return;
+    try {
+      window.localStorage.setItem('apk_salatiga_gemini_api_key', cleaned);
+    } catch (_) {}
+    onSaved(cleaned);
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-900/65 flex items-center justify-center p-4">
+      <form
+        onSubmit={handleSave}
+        className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-[#E5D7C4] space-y-4 text-xs"
+      >
+        <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-[#FAF5ED] border border-[#E5D7C4] text-[#C88A3B] flex items-center justify-center shrink-0">
+              <KeyRound className="w-4 h-4" />
+            </div>
+            <div>
+              <h3 className="text-sm font-extrabold text-[#1C1512]">
+                Aktifkan Pembaca Gambar AI (Gemini)
+              </h3>
+              <p className="text-[11px] text-slate-500">
+                Diperlukan saat website dijalankan di localhost / Vercel / Netlify
+              </p>
+            </div>
+          </div>
+          <button type="button" onClick={onClose} className="text-slate-400 hover:text-slate-700">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="p-3.5 rounded-xl bg-[#FAF6F0] border border-[#E5D7C4] space-y-1.5 text-[#4A3B31]">
+          <p className="font-bold">Cara Mendapatkan Gemini API Key Gratis (30 Detik):</p>
+          <ol className="list-decimal pl-4 space-y-1 text-[11px]">
+            <li>
+              Buka{' '}
+              <a
+                href="https://aistudio.google.com/apikey"
+                target="_blank"
+                rel="noreferrer"
+                className="text-[#9A6B2F] font-extrabold underline"
+              >
+                aistudio.google.com/apikey
+              </a>{' '}
+              dan login dengan akun Google Anda.
+            </li>
+            <li>
+              Klik tombol <strong>Create API key</strong> lalu salin kodenya (berawalan{' '}
+              <code>AIzaSy...</code>).
+            </li>
+            <li>Tempelkan di bawah ini (atau di konstanta <code>HARDCODED_GEMINI_API_KEY</code> pada kode).</li>
+          </ol>
+        </div>
+
+        <div>
+          <label className="block font-bold text-slate-700 mb-1">Gemini API Key</label>
+          <input
+            type="text"
+            required
+            value={keyInput}
+            onChange={(e) => setKeyInput(e.target.value)}
+            placeholder="AIzaSy..."
+            className="w-full px-3.5 py-2.5 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-mono focus:outline-none focus:ring-2 focus:ring-[#C88A3B]"
+          />
+        </div>
+
+        <div className="flex justify-end gap-2 pt-1">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 rounded-xl border border-slate-200 font-semibold text-slate-600"
+          >
+            Batal
+          </button>
+          <button
+            type="submit"
+            className="px-4 py-2 rounded-xl bg-[#1C1512] hover:bg-[#2F231E] text-[#FAF5ED] font-extrabold"
+          >
+            Simpan & Lanjutkan Scan Foto
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+function normalizeItemName(str) {
+  return String(str || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function findBestMatchingStockItem(items, candidateCode, candidateName) {
+  const normCode = normalizeItemName(candidateCode);
+  const normName = normalizeItemName(candidateName);
+
+  if (normCode) {
+    const byCode = items.find((it) => normalizeItemName(it.itemCode) === normCode);
+    if (byCode) return byCode;
+  }
+  if (!normName) return null;
+
+  const exact = items.find((it) => normalizeItemName(it.name) === normName);
+  if (exact) return exact;
+
+  const partial = items.find((it) => {
+    const itNorm = normalizeItemName(it.name);
+    return itNorm.includes(normName) || normName.includes(itNorm);
+  });
+  if (partial) return partial;
+
+  const candTokens = normName.split(' ').filter((w) => w.length >= 3);
+  if (candTokens.length > 0) {
+    let bestItem = null;
+    let bestScore = 0;
+    items.forEach((it) => {
+      const itTokens = normalizeItemName(it.name).split(' ');
+      const overlap = candTokens.filter((t) =>
+        itTokens.some((tok) => tok === t || (tok.length >= 4 && t.startsWith(tok.slice(0, 4))))
+      ).length;
+      const score = overlap / Math.max(candTokens.length, itTokens.length);
+      if (score >= 0.5 && score > bestScore) {
+        bestScore = score;
+        bestItem = it;
+      }
+    });
+    if (bestItem) return bestItem;
+  }
+
+  return null;
+}
+
+function getOffsetDateIso(daysOffset) {
+  const dt = new Date();
+  dt.setDate(dt.getDate() + daysOffset);
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, '0');
+  const d = String(dt.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function getStartOfMonthIso() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  return `${y}-${m}-01`;
+}
+
+function getEndOfMonthIso() {
+  const now = new Date();
+  const lastDay = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+  const y = lastDay.getFullYear();
+  const m = String(lastDay.getMonth() + 1).padStart(2, '0');
+  const d = String(lastDay.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function toLocalIsoDate(dt) {
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, '0');
+  const d = String(dt.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function getPeriodRange(periodKey) {
+  const now = new Date();
+  const todayIso = toLocalIsoDate(now);
+
+  if (periodKey === 'today') {
+    return {
+      startIso: todayIso,
+      endIso: todayIso,
+      label: `Hari Ini (${formatDateID(todayIso)})`,
+    };
+  }
+
+  if (periodKey === 'yesterday') {
+    const yesterday = new Date(now);
+    yesterday.setDate(now.getDate() - 1);
+    const yestIso = toLocalIsoDate(yesterday);
+    return {
+      startIso: yestIso,
+      endIso: yestIso,
+      label: `Kemarin (${formatDateID(yestIso)})`,
+    };
+  }
+
+  if (periodKey === 'this_week') {
+    const day = now.getDay();
+    const diffToMonday = day === 0 ? -6 : 1 - day;
+    const monday = new Date(now);
+    monday.setDate(now.getDate() + diffToMonday);
+    return {
+      startIso: toLocalIsoDate(monday),
+      endIso: todayIso,
+      label: 'Minggu Ini',
+    };
+  }
+
+  if (periodKey === 'last_week') {
+    const day = now.getDay();
+    const diffToThisMonday = day === 0 ? -6 : 1 - day;
+    const lastMonday = new Date(now);
+    lastMonday.setDate(now.getDate() + diffToThisMonday - 7);
+    const lastSunday = new Date(lastMonday);
+    lastSunday.setDate(lastMonday.getDate() + 6);
+    return {
+      startIso: toLocalIsoDate(lastMonday),
+      endIso: toLocalIsoDate(lastSunday),
+      label: 'Minggu Lalu',
+    };
+  }
+
+  if (periodKey === 'last_month') {
+    const firstLastMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    const endLastMonth = new Date(now.getFullYear(), now.getMonth(), 0);
+    return {
+      startIso: toLocalIsoDate(firstLastMonth),
+      endIso: toLocalIsoDate(endLastMonth),
+      label: `Bulan Lalu (${formatMonthYearID(toLocalIsoDate(firstLastMonth))})`,
+    };
+  }
+
+  return {
+    startIso: getStartOfMonthIso(),
+    endIso: todayIso,
+    label: `Bulan Ini (${formatMonthYearID(todayIso)})`,
+  };
+}
+
+function formatDateID(isoDate) {
+  if (!isoDate) return '-';
+  const clean = String(isoDate).slice(0, 10);
+  const parts = clean.split('-');
+  if (parts.length !== 3) return clean;
+  const months = [
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'Mei',
+    'Jun',
+    'Jul',
+    'Agu',
+    'Sep',
+    'Okt',
+    'Nov',
+    'Des',
+  ];
+  const mIdx = parseInt(parts[1], 10) - 1;
+  return `${parts[2]} ${months[mIdx] || parts[1]} ${parts[0]}`;
+}
+
+function formatFullDayDateID(isoDate) {
+  const dt = isoDate ? new Date(`${isoDate}T00:00:00`) : new Date();
+  const days = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+  const months = [
+    'Januari',
+    'Februari',
+    'Maret',
+    'April',
+    'Mei',
+    'Juni',
+    'Juli',
+    'Agustus',
+    'September',
+    'Oktober',
+    'November',
+    'Desember',
+  ];
+  return `${days[dt.getDay()]}, ${dt.getDate()} ${months[dt.getMonth()]} ${dt.getFullYear()}`;
+}
+
+function formatDateSlash(isoDate) {
+  if (!isoDate) return '-';
+  const clean = String(isoDate).slice(0, 10);
+  const parts = clean.split('-');
+  if (parts.length !== 3) return clean;
+  return `${parts[2]}/${parts[1]}/${parts[0]}`;
+}
+
+function formatMonthYearID(isoDate) {
+  const dt = isoDate ? new Date(`${isoDate}T00:00:00`) : new Date();
+  const months = [
+    'Januari',
+    'Februari',
+    'Maret',
+    'April',
+    'Mei',
+    'Juni',
+    'Juli',
+    'Agustus',
+    'September',
+    'Oktober',
+    'November',
+    'Desember',
+  ];
+  return `${months[dt.getMonth()]} ${dt.getFullYear()}`;
+}
+
+function getStockStatus(item) {
+  const stock = Number(item.stock || 0);
+  const min = Number(item.minStock || 0);
+  if (stock <= 0) {
+    return {
+      label: 'Habis',
+      badgeClass: 'bg-rose-50 text-rose-700 border-rose-200',
+    };
+  }
+  if (stock <= min) {
+    return {
+      label: 'Menipis',
+      badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
+    };
+  }
+  return {
+    label: 'Aman',
+    badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  };
+}
+
+function getDateRangeList(startIso, endIso) {
+  if (!startIso || !endIso) return [getTodayIso()];
+  const start = new Date(`${startIso}T00:00:00`);
+  const end = new Date(`${endIso}T00:00:00`);
+  if (isNaN(start.getTime()) || isNaN(end.getTime()) || start > end) {
+    return [endIso || startIso];
+  }
+  const result = [];
+  const cur = new Date(start);
+  let safety = 0;
+  while (cur <= end && safety < 35) {
+    const y = cur.getFullYear();
+    const m = String(cur.getMonth() + 1).padStart(2, '0');
+    const d = String(cur.getDate()).padStart(2, '0');
+    result.push(`${y}-${m}-${d}`);
+    cur.setDate(cur.getDate() + 1);
+    safety += 1;
+  }
+  return result.length > 0 ? result : [endIso];
+}
+
+function buildDailyLedgerForItem(item, transactions, dateList) {
+  const currentStock = Number(item.stock || 0);
+  const firstDate = dateList[0];
+
+  const netFromFirstDate = transactions
+    .filter((t) => t.itemId === item.id && t.date >= firstDate)
+    .reduce((sum, t) => sum + Number(t.signedQty || 0), 0);
+
+  let runningOpen = Number((currentStock - netFromFirstDate).toFixed(2));
+  if (runningOpen < 0) runningOpen = 0;
+
+  return dateList.map((d) => {
+    const dayTrx = transactions.filter((t) => t.itemId === item.id && t.date === d);
+    const inQty = dayTrx
+      .filter((t) => t.type === 'MASUK')
+      .reduce((s, t) => s + Number(t.qty || 0), 0);
+    const outQty = dayTrx
+      .filter((t) => t.type === 'PEMAKAIAN')
+      .reduce((s, t) => s + Number(t.qty || 0), 0);
+    const adjQty = dayTrx
+      .filter((t) => t.type === 'PENYESUAIAN' || t.type === 'REVERSAL')
+      .reduce((s, t) => s + Number(t.signedQty || 0), 0);
+
+    const endQty = Number((runningOpen + inQty - outQty + adjQty).toFixed(2));
+    const row = {
+      date: d,
+      open: runningOpen,
+      inQty,
+      outQty,
+      end: endQty,
+    };
+    runningOpen = endQty;
+    return row;
+  });
+}
+
+function downloadApkSalatigaExcel(payload) {
+  const { filename, headerTitle, rightGroupTitle, rightColumns, dateList, rows } = payload;
+
+  const dateHeadersHtml = dateList
+    .map(
+      (d) =>
+        `<th colspan="4" style="background:#6aa84f;border:1px solid #444;padding:6px;text-align:center;font-weight:bold;">${formatDateSlash(
+          d
+        )}</th>`
+    )
+    .join('');
+
+  const subHeadersHtml = dateList
+    .map(
+      () => `
+      <th style="background:#ffff00;border:1px solid #444;padding:5px;text-align:center;font-weight:bold;">OPEN</th>
+      <th style="background:#ffff00;border:1px solid #444;padding:5px;text-align:center;font-weight:bold;">IN</th>
+      <th style="background:#ffff00;border:1px solid #444;padding:5px;text-align:center;font-weight:bold;">OUT</th>
+      <th style="background:#ffff00;border:1px solid #444;padding:5px;text-align:center;font-weight:bold;">END</th>
+    `
+    )
+    .join('');
+
+  const rightHeadersHtml = rightColumns
+    .map(
+      (col) =>
+        `<th style="background:#ffff00;border:1px solid #444;padding:5px;text-align:center;font-weight:bold;">${col}</th>`
+    )
+    .join('');
+
+  const bodyRowsHtml = rows
+    .map((r, idx) => {
+      const bg = idx % 2 === 0 ? '#d9e1f2' : '#e2efda';
+      const dailyCells = r.dailyLedger
+        .map(
+          (dl) => `
+          <td style="background:${bg};border:1px solid #444;padding:5px;text-align:center;">${dl.open}</td>
+          <td style="background:${bg};border:1px solid #444;padding:5px;text-align:center;">${
+            dl.inQty > 0 ? dl.inQty : ''
+          }</td>
+          <td style="background:${bg};border:1px solid #444;padding:5px;text-align:center;">${
+            dl.outQty > 0 ? dl.outQty : ''
+          }</td>
+          <td style="background:${bg};border:1px solid #444;padding:5px;text-align:center;font-weight:bold;">${
+            dl.end
+          }</td>
+        `
+        )
+        .join('');
+
+      const rightCells = r.rightCells
+        .map(
+          (c) =>
+            `<td style="background:${bg};border:1px solid #444;padding:5px;text-align:${
+              c.align || 'center'
+            };${c.bold ? 'font-weight:bold;' : ''}">${c.value}</td>`
+        )
+        .join('');
+
+      return `
+        <tr>
+          <td style="background:${bg};border:1px solid #444;padding:5px;font-weight:bold;">${r.itemName.toUpperCase()}</td>
+          <td style="background:${bg};border:1px solid #444;padding:5px;text-align:center;">${
+        r.unit
+      }</td>
+          ${dailyCells}
+          ${rightCells}
+        </tr>
+      `;
+    })
+    .join('');
+
+  const totalCols = 2 + dateList.length * 4 + rightColumns.length;
+  const html = `
+    <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
+    <head><meta charset="utf-8" /></head>
+    <body>
+      <table style="border-collapse:collapse;font-family:Calibri,Arial,sans-serif;font-size:11pt;">
+        <tr>
+          <th style="background:#a6a6a6;border:1px solid #444;padding:6px;text-align:left;font-weight:bold;">${headerTitle}</th>
+          <th colspan="${totalCols - 1}" style="background:#f2f2f2;border:1px solid #444;padding:6px;text-align:left;">TANGGAL: ${formatDateSlash(
+    dateList[0]
+  )} s/d ${formatDateSlash(dateList[dateList.length - 1])}</th>
+        </tr>
+        <tr>
+          <th style="background:#d9d9d9;border:1px solid #444;padding:6px;text-align:left;font-weight:bold;">TANGGAL</th>
+          <th style="background:#d9d9d9;border:1px solid #444;padding:6px;"></th>
+          ${dateHeadersHtml}
+          <th colspan="${
+            rightColumns.length
+          }" style="background:#6aa84f;border:1px solid #444;padding:6px;text-align:center;font-weight:bold;">${rightGroupTitle}</th>
+        </tr>
+        <tr>
+          <th style="background:#ffff00;border:1px solid #444;padding:5px;text-align:center;font-weight:bold;">ITEM</th>
+          <th style="background:#ffff00;border:1px solid #444;padding:5px;text-align:center;font-weight:bold;">QTY</th>
+          ${subHeadersHtml}
+          ${rightHeadersHtml}
+        </tr>
+        ${bodyRowsHtml}
+      </table>
+    </body>
+    </html>
+  `;
+
+  const blob = new Blob([html], { type: 'application/vnd.ms-excel;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+function downloadUsageChartExcel({ usageRanking, periodLabel, cutoffIso, todayIso }) {
+  const rowsHtml = usageRanking
+    .map((r, idx) => {
+      const bg = idx % 2 === 0 ? '#ffffff' : '#faf6f0';
+      return `
+        <tr>
+          <td style="background:${bg};border:1px solid #444;padding:6px;text-align:center;font-weight:bold;">${idx + 1}</td>
+          <td style="background:${bg};border:1px solid #444;padding:6px;font-family:monospace;">${r.itemCode}</td>
+          <td style="background:${bg};border:1px solid #444;padding:6px;font-weight:bold;">${r.name}</td>
+          <td style="background:${bg};border:1px solid #444;padding:6px;text-align:center;">${r.category}</td>
+          <td style="background:${bg};border:1px solid #444;padding:6px;text-align:right;font-weight:bold;">${r.totalOut}</td>
+          <td style="background:${bg};border:1px solid #444;padding:6px;text-align:center;">${r.unit}</td>
+        </tr>
+      `;
+    })
+    .join('');
+
+  const html = `
+    <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
+    <head><meta charset="utf-8" /></head>
+    <body>
+      <table style="border-collapse:collapse;font-family:Calibri,Arial,sans-serif;font-size:11pt;">
+        <tr>
+          <th colspan="6" style="background:#1c1512;color:#faf5ed;border:1px solid #444;padding:8px;text-align:left;font-size:12pt;">
+            APK SALATIGA — EVALUASI PEMAKAIAN BARANG TERBANYAK (${periodLabel.toUpperCase()})
+          </th>
+        </tr>
+        <tr>
+          <td colspan="6" style="background:#f3e9db;border:1px solid #444;padding:6px;font-weight:bold;">
+            Periode Data: ${formatDateID(cutoffIso)} s/d ${formatDateID(todayIso)}
+          </td>
+        </tr>
+        <tr>
+          <th style="background:#c88a3b;color:#1c1512;border:1px solid #444;padding:6px;text-align:center;">PERINGKAT</th>
+          <th style="background:#c88a3b;color:#1c1512;border:1px solid #444;padding:6px;text-align:left;">KODE BARANG</th>
+          <th style="background:#c88a3b;color:#1c1512;border:1px solid #444;padding:6px;text-align:left;">NAMA BARANG</th>
+          <th style="background:#c88a3b;color:#1c1512;border:1px solid #444;padding:6px;text-align:center;">KATEGORI</th>
+          <th style="background:#c88a3b;color:#1c1512;border:1px solid #444;padding:6px;text-align:right;">TOTAL KELUAR</th>
+          <th style="background:#c88a3b;color:#1c1512;border:1px solid #444;padding:6px;text-align:center;">SATUAN</th>
+        </tr>
+        ${rowsHtml}
+      </table>
+    </body>
+    </html>
+  `;
+
+  const blob = new Blob([html], { type: 'application/vnd.ms-excel;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `Grafik_Pemakaian_Terbanyak_APK_Salatiga_${todayIso}.xls`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+function downloadUsageChartImage({ usageRanking, periodLabel, cutoffIso, todayIso }) {
+  const width = 920;
+  const rowHeight = 54;
+  const headerHeight = 115;
+  const footerHeight = 44;
+  const height = headerHeight + Math.max(1, usageRanking.length) * rowHeight + footerHeight;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width * 2;
+  canvas.height = height * 2;
+  const ctx = canvas.getContext('2d');
+  ctx.scale(2, 2);
+
+  ctx.fillStyle = '#FAF6F0';
+  ctx.fillRect(0, 0, width, height);
+
+  ctx.fillStyle = '#1C1512';
+  ctx.fillRect(0, 0, width, 86);
+
+  ctx.fillStyle = '#D9A760';
+  ctx.font = 'bold 12px sans-serif';
+  ctx.fillText('ANAK PANAH KOPI SALATIGA • EVALUASI DAPUR', 28, 30);
+
+  ctx.fillStyle = '#FAF5ED';
+  ctx.font = 'bold 20px sans-serif';
+  ctx.fillText(`Grafik Barang Paling Banyak Keluar (${periodLabel})`, 28, 56);
+
+  ctx.fillStyle = '#CBBBA8';
+  ctx.font = '12px sans-serif';
+  ctx.fillText(`Periode: ${formatDateID(cutoffIso)} s/d ${formatDateID(todayIso)}`, 28, 75);
+
+  const maxVal = usageRanking.length > 0 ? usageRanking[0].totalOut : 1;
+  const barStartX = 270;
+  const barMaxWidth = 490;
+
+  usageRanking.forEach((row, idx) => {
+    const y = headerHeight + idx * rowHeight;
+
+    ctx.fillStyle = idx === 0 ? '#C88A3B' : '#EFE5D8';
+    ctx.beginPath();
+    ctx.roundRect(28, y - 14, 26, 22, 6);
+    ctx.fill();
+
+    ctx.fillStyle = '#1C1512';
+    ctx.font = 'bold 12px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(`${idx + 1}`, 41, y + 1);
+    ctx.textAlign = 'left';
+
+    ctx.fillStyle = '#1C1512';
+    ctx.font = 'bold 13px sans-serif';
+    ctx.fillText(row.name, 64, y - 1);
+
+    ctx.fillStyle = '#7A6858';
+    ctx.font = '11px monospace';
+    ctx.fillText(`${row.itemCode} • ${row.category}`, 64, y + 14);
+
+    ctx.fillStyle = '#EAE0D2';
+    ctx.beginPath();
+    ctx.roundRect(barStartX, y - 11, barMaxWidth, 18, 9);
+    ctx.fill();
+
+    const barW = Math.max(16, Math.round((row.totalOut / maxVal) * barMaxWidth));
+    ctx.fillStyle = idx === 0 ? '#C88A3B' : '#2E231E';
+    ctx.beginPath();
+    ctx.roundRect(barStartX, y - 11, barW, 18, 9);
+    ctx.fill();
+
+    ctx.fillStyle = '#1C1512';
+    ctx.font = 'bold 13px sans-serif';
+    ctx.fillText(`${row.totalOut} ${row.unit}`, barStartX + barMaxWidth + 16, y + 3);
+  });
+
+  ctx.fillStyle = '#8C7A6B';
+  ctx.font = '11px sans-serif';
+  ctx.fillText(
+    `Dicetak otomatis dari Kitchen Stock APK Salatiga • ${formatFullDayDateID(todayIso)}`,
+    28,
+    height - 16
+  );
+
+  const link = document.createElement('a');
+  link.download = `Grafik_Pemakaian_Terbanyak_APK_Salatiga_${todayIso}.png`;
+  link.href = canvas.toDataURL('image/png');
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+}
+
+// ============================================================================
+// 3. LOGO RESMI APK & HALAMAN LOGIN
+// ============================================================================
+
+function ApkLogoMark({ compact = false }) {
+  return (
+    <div className="inline-flex items-center gap-2.5 select-none">
+      <div className="flex items-center font-black tracking-tighter leading-none">
+        <span className={`${compact ? 'text-xl' : 'text-2xl'} text-[#FAF5ED]`}>APK</span>
+      </div>
+      <div
+        className={`flex flex-col font-extrabold uppercase tracking-wider leading-tight text-[#D9A760] ${
+          compact ? 'text-[8px]' : 'text-[9px]'
+        }`}
+      >
+        <span>ANAK</span>
+        <span>PANAH</span>
+        <span>KOPI</span>
+      </div>
+    </div>
+  );
+}
+
+function LoginPage({ supabaseClient, onLoginSuccess, onDemoLoginSuccess }) {
+  const [staffOptions, setStaffOptions] = useState(PRESET_STAFF_ACCOUNTS);
+  const [selectedStaffId, setSelectedStaffId] = useState(PRESET_STAFF_ACCOUNTS[0].id);
+  const [pinOrPassword, setPinOrPassword] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
+
+  // Ambil daftar semua user terbaru dari tabel `profiles` Supabase (termasuk user baru yang dibuat di Setting Akun)
+  useEffect(() => {
+    if (!supabaseClient) return;
+    let isMounted = true;
+
+    supabaseClient
+      .from('profiles')
+      .select('id, username, email, full_name, role, can_approve_audit, can_manage_accounts, allowed_menus')
+      .order('created_at', { ascending: true })
+      .then(({ data, error: fetchErr }) => {
+        if (!isMounted || fetchErr || !Array.isArray(data) || data.length === 0) return;
+
+        const merged = [...PRESET_STAFF_ACCOUNTS];
+        data.forEach((p) => {
+          const emailLower = (p.email || '').toLowerCase();
+          const nameLower = (p.full_name || '').toLowerCase();
+          const existingIdx = merged.findIndex(
+            (m) =>
+              (emailLower && m.email.toLowerCase() === emailLower) ||
+              (nameLower && m.name.toLowerCase() === nameLower)
+          );
+
+          const isFullAccess =
+            p.role === 'Admin' || p.role === 'Head Kitchen' || Boolean(p.can_approve_audit);
+          const dynamicAcc = {
+            id: p.id,
+            username: p.username || (p.email || '').split('@')[0],
+            email: p.email || '',
+            name: p.full_name || 'Staf Dapur',
+            role: p.role || 'Junior Kitchen',
+            accessLabel: isFullAccess ? 'Akses Penuh' : 'Operasional + Lihat Audit',
+            pin: existingIdx >= 0 ? merged[existingIdx].pin : '',
+            canApproveAudit: Boolean(p.can_approve_audit),
+            canManageAccounts: Boolean(p.can_manage_accounts),
+            allowedMenus: Array.isArray(p.allowed_menus)
+              ? p.allowed_menus
+              : ['dashboard', 'grafik', 'stok', 'masuk', 'pemakaian'],
+          };
+
+          if (existingIdx >= 0) {
+            merged[existingIdx] = { ...merged[existingIdx], ...dynamicAcc };
+          } else if (dynamicAcc.email) {
+            merged.push(dynamicAcc);
+          }
+        });
+
+        setStaffOptions(merged);
+        setSelectedStaffId((prevId) =>
+          merged.some((m) => m.id === prevId) ? prevId : merged[0].id
+        );
+      });
+
+    return () => {
+      isMounted = false;
+    };
+  }, [supabaseClient]);
+
+  const selectedStaff =
+    staffOptions.find((acc) => acc.id === selectedStaffId) || staffOptions[0];
+
+  const handleLoginSubmit = async (e) => {
+    e.preventDefault();
+    setSubmitting(true);
+    setError('');
+
+    try {
+      const secret = pinOrPassword.trim();
+      if (!secret) {
+        throw new Error('Silakan masukkan PIN atau password akun terlebih dahulu.');
+      }
+
+      if (supabaseClient) {
+        const { data, error: authError } = await supabaseClient.auth.signInWithPassword({
+          email: selectedStaff.email,
+          password: secret,
+        });
+
+        if (!authError && data?.user) {
+          onLoginSuccess(data.user);
+          return;
+        }
+
+        if (secret === selectedStaff.pin && onDemoLoginSuccess) {
+          onDemoLoginSuccess(selectedStaff);
+          return;
+        }
+
+        throw new Error(
+          authError?.message === 'Invalid login credentials'
+            ? 'Password tidak sesuai dengan akun di Supabase Auth. Silakan periksa kembali.'
+            : authError?.message || 'Gagal memverifikasi akun.'
+        );
+      }
+
+      if (secret !== selectedStaff.pin) {
+        throw new Error('PIN akses tidak sesuai untuk akun yang dipilih.');
+      }
+
+      if (onDemoLoginSuccess) {
+        onDemoLoginSuccess(selectedStaff);
+      }
+    } catch (err) {
+      setError(err.message || 'Gagal masuk ke sistem.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-[#150F0C] flex items-center justify-center p-4 sm:p-6">
+      <div className="max-w-4xl w-full bg-[#FAF6F0] rounded-3xl overflow-hidden shadow-2xl border border-[#3B2C23] grid grid-cols-1 lg:grid-cols-12">
+        {/* PANEL KIRI: SUASANA COFFEE BAR & IDENTITAS OUTLET */}
+        <div className="lg:col-span-6 bg-gradient-to-br from-[#261B15] via-[#1C1512] to-[#120D0A] text-[#FAF5ED] p-7 sm:p-9 flex flex-col justify-between relative overflow-hidden">
+          <div className="absolute -right-12 -bottom-12 w-56 h-56 rounded-full bg-[#C88A3B]/10 blur-2xl pointer-events-none" />
+          <div className="absolute -left-10 top-1/3 w-40 h-40 rounded-full bg-[#9A6B2F]/10 blur-xl pointer-events-none" />
+
+          <div className="space-y-5 relative z-10">
+            <div className="flex flex-wrap items-center gap-3">
+              <ApkLogoMark />
+              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#2E221B] border border-[#4A382D] text-[#D9A760] text-[11px] font-bold">
+                <Coffee className="w-3.5 h-3.5" />
+                <span>Kitchen & Back-Office System</span>
+              </div>
+            </div>
+            <h1 className="text-2xl sm:text-3xl font-extrabold leading-tight text-white">
+              Manajemen Stok Bahan Baku Dapur
+            </h1>
+            <p className="text-xs text-[#CBBBA8] leading-relaxed">
+              Pencatatan stok harian, penerimaan surat jalan Kapital Logistik, laporan pemakaian akhir shift, serta evaluasi & stock opname bulanan.
+            </p>
+          </div>
+
+          <div className="pt-8 mt-8 border-t border-[#362820] space-y-1.5 relative z-10 text-xs">
+            <p className="font-extrabold text-[#D9A760]">Outlet Anak Panah Kopi Salatiga</p>
+            <p className="text-[11px] text-[#B7A694]">
+              Jl. Cemara II No. 12, Sidorejo, Kota Salatiga • #anakpanahkopianaknegeri
+            </p>
+          </div>
+        </div>
+
+        {/* PANEL KANAN: FORM LOGIN PILIH AKUN & JABATAN */}
+        <div className="lg:col-span-6 p-7 sm:p-9 flex flex-col justify-center space-y-5 bg-[#FAF6F0]">
+          <div>
+            <h2 className="text-xl font-extrabold text-[#1C1512]">Masuk ke Kitchen Stock</h2>
+            <p className="text-[11px] text-[#6E5D4F] mt-0.5">
+              Pilih nama dan jabatan Anda, lalu masukkan PIN / password untuk mulai bertugas.
+            </p>
+          </div>
+
+          <form onSubmit={handleLoginSubmit} className="space-y-4 text-xs">
+            <div>
+              <label className="block font-bold text-[#4A3B31] mb-1.5">
+                Pilih Akun & Jabatan
+              </label>
+              <div className="relative">
+                <select
+                  value={selectedStaffId}
+                  onChange={(e) => {
+                    setSelectedStaffId(e.target.value);
+                    setError('');
+                  }}
+                  className="w-full appearance-none px-3.5 py-2.5 pr-9 bg-white text-slate-900 border-2 border-[#C88A3B] rounded-xl font-bold focus:outline-none focus:ring-2 focus:ring-[#C88A3B]/40 cursor-pointer"
+                >
+                  {staffOptions.map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      {acc.name} — {acc.role} ({acc.accessLabel})
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="w-4 h-4 text-[#6E5D4F] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-bold text-[#4A3B31] mb-1.5">
+                PIN / Password Akun
+              </label>
+              <input
+                type="password"
+                required
+                value={pinOrPassword}
+                onChange={(e) => {
+                  setPinOrPassword(e.target.value);
+                  setError('');
+                }}
+                placeholder="Masukkan PIN atau password akun"
+                className="w-full px-3.5 py-2.5 bg-white text-slate-900 border border-[#D8CBB8] rounded-xl font-bold focus:outline-none focus:ring-2 focus:ring-[#C88A3B]"
+              />
+            </div>
+
+            {error && (
+              <p className="text-rose-600 font-semibold bg-rose-50 border border-rose-200 px-3 py-2 rounded-xl">
+                {error}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={submitting}
+              className="w-full py-3 rounded-xl bg-[#1C1512] hover:bg-[#2F231E] disabled:opacity-50 text-[#FAF5ED] font-extrabold shadow-sm transition-colors"
+            >
+              {submitting ? 'Memverifikasi Akun...' : `Masuk sebagai ${selectedStaff.name}`}
+            </button>
+          </form>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// 4. KOMPONEN UTAMA APLIKASI (SUPABASE AUTH + LIVE POSTGRESQL STATE)
+// ============================================================================
+
+export default function App() {
+  const supabase = useMemo(() => {
+    if (!IS_SUPABASE_CONFIGURED) return null;
+    return createSupabaseRestClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+      auth: {
+        persistSession: true,
+        autoRefreshToken: true,
+      },
+    });
+  }, []);
+
+  const [authUser, setAuthUser] = useState(null);
+  const [currentUserProfile, setCurrentUserProfile] = useState(null);
+  const [isLocalDemoSession, setIsLocalDemoSession] = useState(false);
+  const [authLoading, setAuthLoading] = useState(true);
+
+  const [activeTab, setActiveTab] = useState('dashboard');
+
+  const [items, setItems] = useState([]);
+  const [batches, setBatches] = useState([]);
+  const [transactions, setTransactions] = useState([]);
+  const [soHistory, setSoHistory] = useState([]);
+  const [weeklyEvaluations, setWeeklyEvaluations] = useState([]);
+  const [staffProfiles, setStaffProfiles] = useState([]);
+
+  const [dataLoading, setDataLoading] = useState(false);
+  const [dataError, setDataError] = useState('');
+  const [notice, setNotice] = useState(null);
+  const [showGeminiKeyModal, setShowGeminiKeyModal] = useState(false);
+  const [pendingScanRetry, setPendingScanRetry] = useState(null);
+
+  const showNotice = useCallback((title, message) => {
+    setNotice({ title, message });
+    setTimeout(() => {
+      setNotice((prev) => (prev?.title === title ? null : prev));
+    }, 4500);
+  }, []);
+
+  const handleRequestGeminiKey = useCallback((retryCallback) => {
+    setPendingScanRetry(() => retryCallback);
+    setShowGeminiKeyModal(true);
+  }, []);
+
+  // --- SINKRONISASI SESI SUPABASE AUTH ---
+  useEffect(() => {
+    if (!supabase) {
+      setAuthLoading(false);
+      return;
+    }
+
+    let isMounted = true;
+    setAuthLoading(true);
+
+    supabase.auth.getSession().then(({ data }) => {
+      if (!isMounted) return;
+      setAuthUser(data?.session?.user || null);
+      setAuthLoading(false);
+    });
+
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!isMounted) return;
+      setAuthUser(session?.user || null);
+      if (!session?.user) {
+        setCurrentUserProfile(null);
+        setItems([]);
+        setBatches([]);
+        setTransactions([]);
+        setSoHistory([]);
+        setWeeklyEvaluations([]);
+        setStaffProfiles([]);
+      }
+    });
+
+    return () => {
+      isMounted = false;
+      listener?.subscription?.unsubscribe();
+    };
+  }, [supabase]);
+
+  // --- PENGAMBILAN SELURUH DATA REAL-TIME DARI SUPABASE ---
+  const refreshAllData = useCallback(async () => {
+    if (!supabase || !authUser || isLocalDemoSession) return;
+    setDataLoading(true);
+    setDataError('');
+
+    try {
+      const { data: profileData, error: profileErr } = await supabase
+        .from('profiles')
+        .select('*')
+        .eq('id', authUser.id)
+        .maybeSingle();
+
+      if (profileErr) {
+        throw new Error(`Gagal mengambil profil pengguna: ${profileErr.message}`);
+      }
+
+      if (!profileData) {
+        const presetMatch = PRESET_STAFF_ACCOUNTS.find((p) => p.email === authUser.email);
+        const fallbackProfile = {
+          id: authUser.id,
+          username: presetMatch?.username || (authUser.email || '').split('@')[0],
+          email: authUser.email || '',
+          full_name: presetMatch?.name || (authUser.email || '').split('@')[0],
+          role: presetMatch?.role || 'Admin',
+          can_approve_audit: presetMatch ? presetMatch.canApproveAudit : true,
+          can_manage_accounts: presetMatch ? presetMatch.canManageAccounts : true,
+          allowed_menus: presetMatch?.allowedMenus || ALL_MENU_PERMISSIONS.map((m) => m.id),
+        };
+        await supabase.from('profiles').upsert(fallbackProfile);
+        setCurrentUserProfile({
+          id: fallbackProfile.id,
+          username: fallbackProfile.username,
+          email: fallbackProfile.email,
+          name: fallbackProfile.full_name,
+          role: fallbackProfile.role,
+          canApproveAudit: fallbackProfile.can_approve_audit,
+          canManageAccounts: fallbackProfile.can_manage_accounts,
+          allowedMenus: fallbackProfile.allowed_menus,
+        });
+      } else {
+        setCurrentUserProfile({
+          id: profileData.id,
+          username: profileData.username || '',
+          email: profileData.email || authUser.email || '',
+          name: profileData.full_name,
+          role: profileData.role || 'Staff',
+          canApproveAudit: Boolean(profileData.can_approve_audit),
+          canManageAccounts: Boolean(profileData.can_manage_accounts),
+          allowedMenus: Array.isArray(profileData.allowed_menus)
+            ? profileData.allowed_menus
+            : [],
+        });
+      }
+
+      const { data: allProfilesData, error: allProfilesError } = await supabase
+        .from('profiles')
+        .select('*')
+        .order('created_at', { ascending: true });
+
+      if (allProfilesError) {
+        throw new Error(`Gagal mengambil daftar profil staf: ${allProfilesError.message}`);
+      }
+
+      if (Array.isArray(allProfilesData)) {
+        setStaffProfiles(
+          allProfilesData.map((p) => ({
+            id: p.id,
+            username: p.username || '-',
+            email: p.email || '-',
+            name: p.full_name || 'User',
+            role: p.role || 'Staff',
+            canApproveAudit: Boolean(p.can_approve_audit),
+            canManageAccounts: Boolean(p.can_manage_accounts),
+            allowedMenus: Array.isArray(p.allowed_menus) ? p.allowed_menus : [],
+            badge:
+              p.role === 'Admin' || p.role === 'Head Kitchen' || p.can_approve_audit
+                ? 'Akses Penuh'
+                : `${(p.allowed_menus || []).length} Menu Operasional`,
+          }))
+        );
+      }
+
+      const [itemsRes, stockRes, trxRes, batchRes, soRes, evalRes] = await Promise.all([
+        supabase
+          .from('inventory_items')
+          .select('*')
+          .eq('is_active', true)
+          .order('name', { ascending: true }),
+        supabase.from('inventory_stock').select('*'),
+        supabase
+          .from('stock_transactions')
+          .select('*')
+          .order('created_at', { ascending: false })
+          .limit(500),
+        supabase
+          .from('batch_balances')
+          .select('*')
+          .order('expiry_date', { ascending: true }),
+        supabase
+          .from('stock_opname_sessions')
+          .select('*, stock_opname_items(*)')
+          .order('opname_date', { ascending: false })
+          .limit(30),
+        supabase
+          .from('weekly_evaluations')
+          .select('*')
+          .order('evaluation_date', { ascending: false })
+          .limit(50),
+      ]);
+
+      if (itemsRes.error) throw new Error(`Gagal memuat inventory_items: ${itemsRes.error.message}`);
+      if (stockRes.error) throw new Error(`Gagal memuat inventory_stock: ${stockRes.error.message}`);
+      if (trxRes.error) throw new Error(`Gagal memuat stock_transactions: ${trxRes.error.message}`);
+
+      const stockMap = new Map();
+      (stockRes.data || []).forEach((s) => {
+        stockMap.set(s.item_id, Number(s.current_stock ?? s.quantity ?? 0));
+      });
+
+      const itemLookup = new Map();
+      const mergedItems = (itemsRes.data || []).map((row) => {
+        const mapped = {
+          id: row.id,
+          itemCode: row.item_code || row.code || `KTC-${String(row.id).slice(0, 6)}`,
+          name: row.name,
+          category: row.category === 'Kering' ? 'Kering' : 'Basah',
+          stock: stockMap.has(row.id) ? stockMap.get(row.id) : 0,
+          unit: row.unit || 'pcs',
+          minStock: Number(row.min_stock ?? 0),
+        };
+        itemLookup.set(row.id, mapped);
+        return mapped;
+      });
+      setItems(mergedItems);
+
+      const mappedTrx = (trxRes.data || []).map((t) => {
+        const itemRef = itemLookup.get(t.item_id);
+        const rawType = String(t.transaction_type || '').toUpperCase();
+        const rawQty = Number(t.quantity ?? t.qty ?? 0);
+
+        let uiType = 'PENYESUAIAN';
+        if (rawType === 'IN' || rawType === 'MASUK' || rawType === 'STOCK_IN') {
+          uiType = 'MASUK';
+        } else if (
+          rawType === 'OUT' ||
+          rawType === 'PEMAKAIAN' ||
+          rawType === 'USAGE' ||
+          rawType === 'SHIFT_USAGE'
+        ) {
+          uiType = 'PEMAKAIAN';
+        } else if (rawType === 'REVERSAL') {
+          uiType = 'REVERSAL';
+        }
+
+        const signedQty =
+          uiType === 'MASUK'
+            ? Math.abs(rawQty)
+            : uiType === 'PEMAKAIAN'
+            ? -Math.abs(rawQty)
+            : rawQty;
+
+        const isoDate = String(t.transaction_date || t.created_at || getTodayIso()).slice(0, 10);
+
+        return {
+          id: t.id,
+          date: isoDate,
+          type: uiType,
+          rawType,
+          shift: t.shift || null,
+          itemId: t.item_id,
+          itemName: itemRef?.name || t.item_name || 'Barang',
+          unit: t.unit || itemRef?.unit || 'pcs',
+          qty: Math.abs(rawQty),
+          signedQty,
+          batchCode: t.batch_code || null,
+          expiryDate: t.expiry_date || null,
+          staff: t.performed_by_name || t.staff_name || 'Staf Dapur',
+          note: t.notes || '',
+          isReversed: Boolean(t.is_reversed),
+        };
+      });
+      setTransactions(mappedTrx);
+
+      if (!batchRes.error && Array.isArray(batchRes.data)) {
+        setBatches(
+          batchRes.data.map((b) => {
+            const itemRef = itemLookup.get(b.item_id);
+            return {
+              id: b.id,
+              itemId: b.item_id,
+              itemName: itemRef?.name || 'Barang',
+              unit: b.unit || itemRef?.unit || 'pcs',
+              batchCode: b.batch_code || '-',
+              receivedDate: String(b.received_date || b.created_at || getTodayIso()).slice(0, 10),
+              expiryDate: b.expiry_date ? String(b.expiry_date).slice(0, 10) : null,
+              remainingQty: Number(b.remaining_qty ?? 0),
+            };
+          })
+        );
+      } else {
+        setBatches([]);
+      }
+
+      if (!soRes.error && Array.isArray(soRes.data)) {
+        setSoHistory(
+          soRes.data.map((s) => {
+            const sessionItems = Array.isArray(s.stock_opname_items) ? s.stock_opname_items : [];
+            const mappedSessionItems = sessionItems.map((si) => {
+              const itemRef = itemLookup.get(si.item_id);
+              const sys = Number(si.system_stock ?? 0);
+              const phys = Number(si.physical_stock ?? 0);
+              const diff = Number((phys - sys).toFixed(2));
+              return {
+                itemId: si.item_id,
+                itemName: itemRef?.name || si.item_name || 'Barang',
+                unit: itemRef?.unit || si.unit || 'pcs',
+                systemStock: sys,
+                physicalStock: phys,
+                diff,
+                status: diff === 0 ? 'Sesuai' : diff < 0 ? 'Kurang' : 'Lebih',
+              };
+            });
+
+            const matchedCount = mappedSessionItems.filter((x) => x.diff === 0).length;
+            const discrepancyCount = mappedSessionItems.filter((x) => x.diff !== 0).length;
+
+            return {
+              id: s.id,
+              period: s.period_label || formatMonthYearID(s.opname_date),
+              date: String(s.opname_date || getTodayIso()).slice(0, 10),
+              staff: s.performed_by_name || 'Kepala Dapur',
+              matchedCount,
+              discrepancyCount,
+              items: mappedSessionItems,
+            };
+          })
+        );
+      } else {
+        setSoHistory([]);
+      }
+
+      if (!evalRes.error && Array.isArray(evalRes.data)) {
+        setWeeklyEvaluations(evalRes.data);
+      } else {
+        setWeeklyEvaluations([]);
+      }
+    } catch (err) {
+      setDataError(err.message || 'Terjadi kesalahan saat mengambil data dari Supabase.');
+    } finally {
+      setDataLoading(false);
+    }
+  }, [supabase, authUser, isLocalDemoSession]);
+
+  useEffect(() => {
+    if (authUser && !isLocalDemoSession) {
+      refreshAllData();
+    }
+  }, [authUser, isLocalDemoSession, refreshAllData]);
+
+  const handleActivateLocalSession = (presetUser) => {
+    setIsLocalDemoSession(true);
+    setAuthUser({ id: presetUser.id, email: presetUser.email });
+    setCurrentUserProfile({
+      id: presetUser.id,
+      username: presetUser.username,
+      email: presetUser.email,
+      name: presetUser.name,
+      role: presetUser.role,
+      canApproveAudit: presetUser.canApproveAudit,
+      canManageAccounts: presetUser.canManageAccounts,
+      allowedMenus: presetUser.allowedMenus,
+    });
+    setStaffProfiles(
+      PRESET_STAFF_ACCOUNTS.map((p) => ({
+        id: p.id,
+        username: p.username,
+        email: p.email,
+        name: p.name,
+        role: p.role,
+        canApproveAudit: p.canApproveAudit,
+        canManageAccounts: p.canManageAccounts,
+        allowedMenus: p.allowedMenus,
+        badge: p.accessLabel,
+      }))
+    );
+    if (items.length === 0) {
+      setItems(
+        APK_SALATIGA_SEED_CATALOG.map((it, idx) => ({
+          id: `local-item-${idx + 1}`,
+          itemCode: it.itemCode,
+          name: it.name,
+          category: it.category,
+          stock: it.minStock + 8,
+          unit: it.unit,
+          minStock: it.minStock,
+        }))
+      );
+    }
+  };
+
+  if (authLoading) {
+    return (
+      <div className="min-h-screen bg-[#150F0C] text-[#FAF5ED] flex flex-col items-center justify-center gap-3">
+        <ApkLogoMark />
+        <p className="text-xs text-[#CBBBA8] animate-pulse">Memeriksa sesi autentikasi dapur...</p>
+      </div>
+    );
+  }
+
+  if (!authUser || !currentUserProfile) {
+    return (
+      <LoginPage
+        supabaseClient={supabase}
+        onLoginSuccess={(user) => {
+          setIsLocalDemoSession(false);
+          setAuthUser(user);
+        }}
+        onDemoLoginSuccess={handleActivateLocalSession}
+      />
+    );
+  }
+
+  const canApproveAudit = Boolean(currentUserProfile.canApproveAudit);
+  const canManageAccounts =
+    Boolean(currentUserProfile.canManageAccounts) ||
+    currentUserProfile.role === 'Admin' ||
+    currentUserProfile.role === 'Head Kitchen';
+
+  const allowedMenus = currentUserProfile.allowedMenus || [
+    'dashboard',
+    'grafik',
+    'stok',
+    'masuk',
+    'pemakaian',
+    'evaluasi',
+    'opname',
+  ];
+
+  const baseNavMenus = [
+    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+    { id: 'grafik', label: 'Grafik Pemakaian', icon: BarChart3 },
+    { id: 'stok', label: 'Daftar Stok', icon: Package },
+    { id: 'masuk', label: 'Barang Masuk', icon: PackagePlus },
+    { id: 'pemakaian', label: 'Pemakaian Shift', icon: Utensils },
+    {
+      id: 'evaluasi',
+      label: 'Evaluasi Mingguan',
+      icon: Scale,
+      readOnlyTag: !canApproveAudit,
+    },
+    {
+      id: 'opname',
+      label: 'Stock Opname',
+      icon: ClipboardCheck,
+      readOnlyTag: !canApproveAudit,
+    },
+  ].filter((m) => allowedMenus.includes(m.id));
+
+  const navMenus = canManageAccounts
+    ? [
+        ...baseNavMenus,
+        {
+          id: 'akun',
+          label: 'Setting Akun',
+          icon: UserCog,
+        },
+      ]
+    : baseNavMenus;
+
+  const handleCreateUserAccount = async ({
+    email,
+    password,
+    name,
+    role,
+    allowedMenus: menus,
+    canApproveAudit: auditFlag,
+  }) => {
+    if (!supabase || isLocalDemoSession) {
+      showNotice(
+        'Konfigurasi Belum Diisi',
+        'Isi HARDCODED_SUPABASE_URL & HARDCODED_SUPABASE_ANON_KEY di bagian atas kode terlebih dahulu.'
+      );
+      return;
+    }
+    const isAdminRole = role === 'Admin' || role === 'Head Kitchen';
+    const finalMenus = isAdminRole ? ALL_MENU_PERMISSIONS.map((m) => m.id) : menus;
+    const finalAudit = isAdminRole ? true : auditFlag;
+
+    const tempClient = createSupabaseRestClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+
+    const { data, error } = await tempClient.auth.signUp({
+      email,
+      password,
+      options: {
+        data: {
+          full_name: name,
+          role,
+          allowed_menus: finalMenus,
+          can_approve_audit: finalAudit,
+          can_manage_accounts: isAdminRole,
+        },
+      },
+    });
+
+    if (error) {
+      throw new Error(error.message);
+    }
+
+    if (data?.user?.id) {
+      await supabase.from('profiles').upsert({
+        id: data.user.id,
+        email,
+        full_name: name,
+        role,
+        allowed_menus: finalMenus,
+        can_approve_audit: finalAudit,
+        can_manage_accounts: isAdminRole,
+      });
+    }
+
+    await refreshAllData();
+    showNotice('Akun Baru Dibuat', `Akun "${name}" (${email}) berhasil didaftarkan ke Supabase.`);
+  };
+
+  const handleUpdateUserProfile = async (updated) => {
+    if (!supabase || isLocalDemoSession) return;
+    const isAdminRole = updated.role === 'Admin' || updated.role === 'Head Kitchen';
+    const finalMenus = isAdminRole
+      ? ALL_MENU_PERMISSIONS.map((m) => m.id)
+      : updated.allowedMenus;
+    const finalAudit = isAdminRole ? true : updated.canApproveAudit;
+
+    const { error } = await supabase
+      .from('profiles')
+      .update({
+        full_name: updated.name,
+        role: updated.role,
+        allowed_menus: finalMenus,
+        can_approve_audit: finalAudit,
+        can_manage_accounts: isAdminRole,
+      })
+      .eq('id', updated.id);
+
+    if (error) {
+      showNotice('Gagal Memperbarui Akun', error.message);
+      return;
+    }
+
+    await refreshAllData();
+    showNotice('Hak Akses Diperbarui', `Pengaturan akses "${updated.name}" telah disimpan.`);
+  };
+
+  const handleDeleteUserProfile = async (accId) => {
+    if (!supabase || isLocalDemoSession) return;
+    const { error } = await supabase.from('profiles').delete().eq('id', accId);
+    if (error) {
+      showNotice('Gagal Menghapus Profil', error.message);
+      return;
+    }
+    await refreshAllData();
+    showNotice('Profil Akun Dihapus', 'Profil pengguna telah dihapus dari daftar akses dapur.');
+  };
+
+  const handleAddItem = async (newItem) => {
+    if (!supabase || isLocalDemoSession) {
+      setItems((prev) => [...prev, { ...newItem, id: `local-${Date.now()}` }]);
+      showNotice('Barang Ditambahkan', `"${newItem.name}" ditambahkan ke daftar.`);
+      return;
+    }
+    const { data, error } = await supabase
+      .from('inventory_items')
+      .insert({
+        item_code: newItem.itemCode,
+        name: newItem.name,
+        category: newItem.category,
+        unit: newItem.unit,
+        min_stock: Number(newItem.minStock || 0),
+        is_active: true,
+      })
+      .select()
+      .single();
+
+    if (error) {
+      showNotice('Gagal Menambah Barang', error.message);
+      return;
+    }
+
+    if (Number(newItem.stock) > 0 && data?.id) {
+      await supabase.rpc('record_stock_in', {
+        p_item_id: data.id,
+        p_quantity: Number(newItem.stock),
+        p_unit: newItem.unit,
+        p_batch_code: 'STOK-AWAL',
+        p_expiry_date: null,
+        p_transaction_date: getTodayIso(),
+        p_notes: 'Stok awal saat penambahan barang',
+      });
+    }
+
+    await refreshAllData();
+    showNotice('Barang Ditambahkan', `"${newItem.name}" berhasil disimpan ke database.`);
+  };
+
+  const handleBulkAddItems = async (list) => {
+    if (list.length === 0) return;
+    if (!supabase || isLocalDemoSession) {
+      setItems((prev) => [
+        ...prev,
+        ...list.map((it, i) => ({ ...it, id: `local-scan-${Date.now()}-${i}` })),
+      ]);
+      showNotice('Katalog Diperbarui', `${list.length} barang ditambahkan.`);
+      return;
+    }
+    const payload = list.map((it) => ({
+      item_code: it.itemCode,
+      name: it.name,
+      category: it.category,
+      unit: it.unit,
+      min_stock: Number(it.minStock || 10),
+      is_active: true,
+    }));
+
+    const { data: insertedItems, error } = await supabase
+      .from('inventory_items')
+      .insert(payload)
+      .select();
+
+    if (error) {
+      showNotice('Gagal Menyimpan Katalog Foto', error.message);
+      return;
+    }
+
+    for (let i = 0; i < (insertedItems || []).length; i++) {
+      const created = insertedItems[i];
+      const src = list[i];
+      if (src && Number(src.stock) > 0) {
+        await supabase.rpc('record_stock_in', {
+          p_item_id: created.id,
+          p_quantity: Number(src.stock),
+          p_unit: created.unit,
+          p_batch_code: 'SCAN-KATALOG',
+          p_expiry_date: null,
+          p_transaction_date: getTodayIso(),
+          p_notes: 'Stok awal dari scan foto katalog',
+        });
+      }
+    }
+
+    await refreshAllData();
+    showNotice('Katalog Diperbarui', `${list.length} barang berhasil disimpan ke Supabase.`);
+  };
+
+  const handleSeedApkCatalog = async () => {
+    if (!supabase || isLocalDemoSession) return;
+    const payload = APK_SALATIGA_SEED_CATALOG.map((it) => ({
+      item_code: it.itemCode,
+      name: it.name,
+      category: it.category,
+      unit: it.unit,
+      min_stock: it.minStock,
+      is_active: true,
+    }));
+
+    const { error } = await supabase.from('inventory_items').insert(payload);
+    if (error) {
+      showNotice('Gagal Inisialisasi Katalog', error.message);
+      return;
+    }
+    await refreshAllData();
+    showNotice(
+      '58 Katalog APK Salatiga Terisi',
+      'Seluruh daftar stok dasar dapur berhasil ditambahkan ke database.'
+    );
+  };
+
+  const handleUpdateItem = async (updated) => {
+    if (!supabase || isLocalDemoSession) {
+      setItems((prev) => prev.map((it) => (it.id === updated.id ? updated : it)));
+      showNotice('Barang Diperbarui', `Data "${updated.name}" diperbarui.`);
+      return;
+    }
+    const { error } = await supabase
+      .from('inventory_items')
+      .update({
+        item_code: updated.itemCode,
+        name: updated.name,
+        category: updated.category,
+        unit: updated.unit,
+        min_stock: Number(updated.minStock || 0),
+      })
+      .eq('id', updated.id);
+
+    if (error) {
+      showNotice('Gagal Memperbarui Barang', error.message);
+      return;
+    }
+
+    await refreshAllData();
+    showNotice('Barang Diperbarui', `Data "${updated.name}" telah diperbarui di database.`);
+  };
+
+  const handleDeleteItem = async (id) => {
+    const target = items.find((i) => i.id === id);
+    if (!supabase || isLocalDemoSession) {
+      setItems((prev) => prev.filter((it) => it.id !== id));
+      showNotice('Barang Dihapus', `"${target?.name || 'Barang'}" dihapus.`);
+      return;
+    }
+    const { error } = await supabase
+      .from('inventory_items')
+      .update({ is_active: false })
+      .eq('id', id);
+
+    if (error) {
+      showNotice('Gagal Menghapus Barang', error.message);
+      return;
+    }
+
+    await refreshAllData();
+    showNotice('Barang Dinonaktifkan', `"${target?.name || 'Barang'}" telah dihapus dari daftar aktif.`);
+  };
+
+  const handleBulkDeleteItems = async (ids) => {
+    if (ids.length === 0) return;
+    if (!supabase || isLocalDemoSession) {
+      setItems((prev) => prev.filter((it) => !ids.includes(it.id)));
+      showNotice('Hapus Massal', `${ids.length} barang dihapus.`);
+      return;
+    }
+    const { error } = await supabase
+      .from('inventory_items')
+      .update({ is_active: false })
+      .in('id', ids);
+
+    if (error) {
+      showNotice('Gagal Hapus Massal', error.message);
+      return;
+    }
+
+    await refreshAllData();
+    showNotice('Hapus Massal Berhasil', `${ids.length} barang terpilih telah dinonaktifkan.`);
+  };
+
+  const handleConfirmStockIn = async ({ date, note, entries }) => {
+    if (!supabase || isLocalDemoSession) {
+      setItems((prev) =>
+        prev.map((it) => {
+          const found = entries.find((e) => e.itemId === it.id);
+          return found ? { ...it, stock: Number(it.stock) + Number(found.qty) } : it;
+        })
+      );
+      showNotice('Barang Masuk', `${entries.length} barang masuk tercatat.`);
+      return;
+    }
+    for (const ent of entries) {
+      const { error } = await supabase.rpc('record_stock_in', {
+        p_item_id: ent.itemId,
+        p_quantity: Number(ent.qty),
+        p_unit: ent.unit,
+        p_batch_code: ent.batchCode || 'DO-MASUK',
+        p_expiry_date: ent.expiryDate || null,
+        p_transaction_date: date,
+        p_notes: note || 'Penerimaan Barang Masuk',
+      });
+
+      if (error) {
+        throw new Error(error.message);
+      }
+    }
+
+    await refreshAllData();
+    showNotice(
+      'Barang Masuk Tersimpan',
+      `${entries.length} transaksi barang masuk tercatat di database melalui RPC record_stock_in.`
+    );
+  };
+
+  const handleSubmitUsage = async ({ date, shift, entries }) => {
+    if (!supabase || isLocalDemoSession) {
+      setItems((prev) =>
+        prev.map((it) => {
+          const found = entries.find((e) => e.itemId === it.id);
+          return found ? { ...it, stock: Math.max(0, Number(it.stock) - Number(found.qty)) } : it;
+        })
+      );
+      showNotice(`Pemakaian Shift ${shift}`, `${entries.length} pemakaian tercatat.`);
+      return;
+    }
+    for (const ent of entries) {
+      const { error } = await supabase.rpc('record_shift_usage', {
+        p_item_id: ent.itemId,
+        p_quantity: Number(ent.qty),
+        p_unit: ent.unit,
+        p_shift: shift,
+        p_transaction_date: date,
+        p_notes: ent.note || `Pemakaian Shift ${shift}`,
+      });
+
+      if (error) {
+        throw new Error(error.message);
+      }
+    }
+
+    await refreshAllData();
+    showNotice(
+      `Pemakaian Shift ${shift} Tersimpan`,
+      `${entries.length} pemakaian bahan berhasil dicatat ke database melalui RPC record_shift_usage.`
+    );
+  };
+
+  const handleReverseTransaction = async (trx, reversalReason) => {
+    if (!supabase || isLocalDemoSession) return;
+    const { error } = await supabase.rpc('reverse_stock_transaction', {
+      p_transaction_id: trx.id,
+      p_reason: reversalReason || `Koreksi / Reversal oleh ${currentUserProfile.name}`,
+    });
+
+    if (error) {
+      showNotice('Gagal Melakukan Reversal', error.message);
+      return;
+    }
+
+    await refreshAllData();
+    showNotice(
+      'Transaksi Dibatalkan (Reversal)',
+      `Transaksi pembalik untuk "${trx.itemName}" telah dicatat tanpa menghapus jejak audit.`
+    );
+  };
+
+  const handleSaveWeeklyEvaluation = async ({
+    startDate,
+    evalDate,
+    rows,
+    applyStockAdjustment,
+  }) => {
+    if (!supabase || isLocalDemoSession) {
+      showNotice('Evaluasi Tersimpan', 'Hasil evaluasi dicatat.');
+      return;
+    }
+
+    const evalRecords = rows.map((r) => ({
+      period_start: startDate,
+      evaluation_date: evalDate,
+      item_id: r.item.id,
+      system_stock: Number(r.systemStock),
+      physical_stock: Number(r.physicalStock),
+      variance: Number(r.diff),
+      reason: r.reason || (r.diff === 0 ? 'Sesuai' : 'Selisih evaluasi mingguan'),
+      evaluated_by: authUser.id,
+      evaluated_by_name: `${currentUserProfile.name} (${currentUserProfile.role})`,
+      adjustment_applied: Boolean(applyStockAdjustment && r.diff !== 0),
+    }));
+
+    const { error: evalErr } = await supabase.from('weekly_evaluations').insert(evalRecords);
+    if (evalErr) {
+      throw new Error(`Gagal menyimpan evaluasi mingguan: ${evalErr.message}`);
+    }
+
+    const rowsWithDiff = rows.filter((r) => r.diff !== 0);
+    if (applyStockAdjustment && rowsWithDiff.length > 0) {
+      for (const r of rowsWithDiff) {
+        const { error: adjErr } = await supabase.rpc('record_stock_adjustment', {
+          p_item_id: r.item.id,
+          p_new_physical_stock: Number(r.physicalStock),
+          p_unit: r.item.unit,
+          p_transaction_date: evalDate,
+          p_reason: `Evaluasi Mingguan: ${r.reason || 'Penyesuaian hasil hitung fisik'}`,
+        });
+
+        if (adjErr) {
+          throw new Error(`Gagal menyesuaikan stok ${r.item.name}: ${adjErr.message}`);
+        }
+      }
+    }
+
+    await refreshAllData();
+    showNotice(
+      'Evaluasi Mingguan Tersimpan',
+      applyStockAdjustment && rowsWithDiff.length > 0
+        ? `Evaluasi disimpan dan ${rowsWithDiff.length} selisih stok telah disesuaikan via RPC.`
+        : 'Hasil evaluasi mingguan tersimpan ke database tanpa mengubah stok.'
+    );
+  };
+
+  const handleFinalizeSO = async ({ startDate, soDate, periodLabel, adjustToSystem, rows }) => {
+    if (!supabase || isLocalDemoSession) {
+      showNotice(`Stock Opname ${periodLabel}`, 'Arsip SO disimpan.');
+      return;
+    }
+
+    const itemsPayload = rows.map((r) => ({
+      item_id: r.item.id,
+      system_stock: Number(r.systemStock),
+      physical_stock: Number(r.physicalStock),
+      variance: Number(r.diff),
+      notes: r.status,
+    }));
+
+    const { error } = await supabase.rpc('finalize_stock_opname', {
+      p_period_start: startDate,
+      p_opname_date: soDate,
+      p_period_label: periodLabel,
+      p_adjust_to_system: Boolean(adjustToSystem),
+      p_items: itemsPayload,
+    });
+
+    if (error) {
+      throw new Error(`Gagal finalisasi Stock Opname: ${error.message}`);
+    }
+
+    await refreshAllData();
+    showNotice(
+      `Stock Opname ${periodLabel} Dikunci`,
+      'Laporan Stock Opname telah tersimpan permanen di Supabase.'
+    );
+  };
+
+  const activeTitleMap = {
+    dashboard: 'Dashboard Operasional Dapur',
+    grafik: 'Grafik Barang Paling Banyak Keluar',
+    stok: 'Daftar Stok Bahan Baku',
+    masuk: 'Penerimaan Barang Masuk',
+    pemakaian: 'Laporan Pemakaian Shift',
+    evaluasi: 'Evaluasi Stok Mingguan',
+    opname: 'Stock Opname Bulanan',
+    akun: 'Setting Akun & Hak Akses User',
+  };
+
+  return (
+    <div className="min-h-screen bg-[#FAF6F0] text-[#1C1512] flex flex-col lg:flex-row">
+      {/* SIDEBAR ESPRESSO DARK */}
+      <aside className="lg:w-64 bg-[#1C1512] text-[#FAF5ED] flex flex-col justify-between shrink-0 border-b lg:border-b-0 lg:border-r border-[#33261F]">
+        <div className="p-5 space-y-6">
+          <div className="flex items-center justify-between lg:block">
+            <ApkLogoMark compact />
+            <p className="text-[11px] text-[#B8A592] mt-1.5 hidden lg:block">
+              Kitchen Inventory • Salatiga
+            </p>
+          </div>
+
+          <nav className="flex lg:flex-col gap-1.5 overflow-x-auto pb-1 lg:pb-0">
+            {navMenus.map((menu) => {
+              const Icon = menu.icon;
+              const isActive = activeTab === menu.id;
+              return (
+                <button
+                  key={menu.id}
+                  type="button"
+                  onClick={() => setActiveTab(menu.id)}
+                  className={`flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all ${
+                    isActive
+                      ? 'bg-[#C88A3B] text-[#1C1512] shadow-sm'
+                      : 'text-[#D6C7B7] hover:bg-[#2A201B] hover:text-white'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span>{menu.label}</span>
+                  </span>
+                  {menu.readOnlyTag && (
+                    <span
+                      className={`text-[9px] px-1.5 py-0.5 rounded font-extrabold ${
+                        isActive
+                          ? 'bg-[#1C1512]/20 text-[#1C1512]'
+                          : 'bg-[#2E231D] text-[#C88A3B]'
+                      }`}
+                    >
+                      Lihat
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        {/* PROFIL PETUGAS LOGIN & TOMBOL KELUAR */}
+        <div className="p-4 border-t border-[#33261F] bg-[#16100E] flex lg:flex-col items-center lg:items-stretch justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-[#C88A3B]/20 border border-[#C88A3B]/40 flex items-center justify-center text-[#D9A760] shrink-0">
+              <UserCheck className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-extrabold text-white truncate">
+                {currentUserProfile.name}
+              </p>
+              <p className="text-[10px] text-[#B8A592] truncate">
+                {currentUserProfile.role}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={async () => {
+              if (supabase && !isLocalDemoSession) {
+                await supabase.auth.signOut();
+              }
+              setIsLocalDemoSession(false);
+              setAuthUser(null);
+              setCurrentUserProfile(null);
+            }}
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#2A201B] hover:bg-rose-950/70 text-[#E5D7C4] hover:text-rose-200 border border-[#3E3028] text-[11px] font-bold transition-colors"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>Keluar / Ganti Akun</span>
+          </button>
+        </div>
+      </aside>
+
+      {/* KONTEN UTAMA */}
+      <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 space-y-6">
+        {/* HEADER HALAMAN */}
+        <header className="bg-white rounded-2xl border border-[#E5D7C4] px-5 py-4 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <p className="text-[11px] font-extrabold uppercase tracking-wider text-[#9A6B2F]">
+              Anak Panah Kopi Salatiga • Kitchen Stock
+            </p>
+            <h1 className="text-lg sm:text-xl font-extrabold text-[#1C1512]">
+              {activeTitleMap[activeTab]}
+            </h1>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+            <button
+              type="button"
+              onClick={() => setShowGeminiKeyModal(true)}
+              className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1C1512] bg-[#FAF5ED] hover:bg-[#F3E9DB] border border-[#E5D7C4] px-3 py-2 rounded-xl transition-colors"
+              title="Atur Gemini API Key untuk fitur pembaca foto otomatis"
+            >
+              <KeyRound className="w-3.5 h-3.5 text-[#C88A3B]" />
+              <span>AI Scan Key</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={refreshAllData}
+              disabled={dataLoading}
+              className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1C1512] bg-[#FAF5ED] hover:bg-[#F3E9DB] disabled:opacity-50 border border-[#E5D7C4] px-3 py-2 rounded-xl transition-colors"
+              title="Muat ulang data terbaru dari Supabase"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 text-[#C88A3B] ${dataLoading ? 'animate-spin' : ''}`}
+              />
+              <span>{dataLoading ? 'Sinkronisasi...' : 'Refresh Data'}</span>
+            </button>
+
+            <div className="flex items-center gap-2 text-xs font-bold text-[#5C4B3E] bg-[#FAF5ED] border border-[#E5D7C4] px-3.5 py-2 rounded-xl">
+              <Clock className="w-4 h-4 text-[#C88A3B]" />
+              <span>{formatFullDayDateID(getTodayIso())}</span>
+            </div>
+          </div>
+        </header>
+
+        {/* BANNER ERROR QUERY DATABASE */}
+        {dataError && (
+          <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 flex items-start justify-between gap-3 text-xs">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-extrabold">Gagal Memuat Data dari Supabase</p>
+                <p className="mt-0.5">{dataError}</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={refreshAllData}
+              className="px-3 py-1.5 rounded-lg bg-rose-600 text-white font-bold shrink-0"
+            >
+              Coba Lagi
+            </button>
+          </div>
+        )}
+
+        {/* NOTIFIKASI TOAST */}
+        {notice && (
+          <div className="p-3.5 rounded-2xl bg-emerald-900 text-white shadow-lg flex items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2.5">
+              <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0" />
+              <div>
+                <p className="font-extrabold">{notice.title}</p>
+                <p className="text-emerald-100 text-[11px]">{notice.message}</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setNotice(null)}
+              className="text-emerald-200 hover:text-white"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {/* HALAMAN AKTIF */}
+        {activeTab === 'dashboard' && (
+          <DashboardPage
+            items={items}
+            batches={batches}
+            transactions={transactions}
+            onNavigate={(tab) => setActiveTab(tab)}
+          />
+        )}
+
+        {activeTab === 'grafik' && (
+          <GrafikPemakaianPage
+            items={items}
+            transactions={transactions}
+            showNotice={showNotice}
+          />
+        )}
+
+        {activeTab === 'stok' && (
+          <DaftarStokPage
+            items={items}
+            batches={batches}
+            transactions={transactions}
+            onAddItem={handleAddItem}
+            onBulkAddItems={handleBulkAddItems}
+            onSeedApkCatalog={handleSeedApkCatalog}
+            onUpdateItem={handleUpdateItem}
+            onDeleteItem={handleDeleteItem}
+            onBulkDeleteItems={handleBulkDeleteItems}
+            onRequestGeminiKey={handleRequestGeminiKey}
+            showNotice={showNotice}
+          />
+        )}
+
+        {activeTab === 'masuk' && (
+          <BarangMasukPage
+            items={items}
+            batches={batches}
+            transactions={transactions}
+            currentUser={currentUserProfile}
+            canApproveAudit={canApproveAudit}
+            onConfirmStockIn={handleConfirmStockIn}
+            onReverseTransaction={handleReverseTransaction}
+            onRequestGeminiKey={handleRequestGeminiKey}
+            showNotice={showNotice}
+          />
+        )}
+
+        {activeTab === 'pemakaian' && (
+          <PemakaianShiftPage
+            items={items}
+            transactions={transactions}
+            currentUser={currentUserProfile}
+            canApproveAudit={canApproveAudit}
+            onSubmitUsage={handleSubmitUsage}
+            onReverseTransaction={handleReverseTransaction}
+            onRequestGeminiKey={handleRequestGeminiKey}
+            showNotice={showNotice}
+          />
+        )}
+
+        {activeTab === 'evaluasi' && (
+          <EvaluasiMingguanPage
+            items={items}
+            transactions={transactions}
+            weeklyEvaluations={weeklyEvaluations}
+            canApproveAudit={canApproveAudit}
+            currentUser={currentUserProfile}
+            onSaveWeeklyEvaluation={handleSaveWeeklyEvaluation}
+            showNotice={showNotice}
+          />
+        )}
+
+        {activeTab === 'opname' && (
+          <StockOpnamePage
+            items={items}
+            transactions={transactions}
+            soHistory={soHistory}
+            canApproveAudit={canApproveAudit}
+            currentUser={currentUserProfile}
+            onFinalizeSO={handleFinalizeSO}
+            showNotice={showNotice}
+          />
+        )}
+
+        {activeTab === 'akun' && canManageAccounts && (
+          <SettingAkunPage
+            accounts={staffProfiles}
+            currentUser={currentUserProfile}
+            onCreateAccount={handleCreateUserAccount}
+            onUpdateAccount={handleUpdateUserProfile}
+            onDeleteAccount={handleDeleteUserProfile}
+            showNotice={showNotice}
+          />
+        )}
+      </main>
+
+      {showGeminiKeyModal && (
+        <GeminiApiKeyModal
+          onClose={() => {
+            setShowGeminiKeyModal(false);
+            setPendingScanRetry(null);
+          }}
+          onSaved={() => {
+            setShowGeminiKeyModal(false);
+            showNotice('Gemini API Key Tersimpan', 'Fitur pembaca gambar AI siap digunakan.');
+            if (pendingScanRetry) {
+              const fn = pendingScanRetry;
+              setPendingScanRetry(null);
+              fn();
+            }
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+// ============================================================================
+// 5. HALAMAN SETTING AKUN & HAK AKSES (SUPABASE AUTH + PROFILES)
+// ============================================================================
+
+function SettingAkunPage({
+  accounts,
+  currentUser,
+  onCreateAccount,
+  onUpdateAccount,
+  onDeleteAccount,
+  showNotice,
+}) {
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [role, setRole] = useState('Junior Kitchen');
+  const [allowedMenus, setAllowedMenus] = useState([
+    'dashboard',
+    'grafik',
+    'stok',
+    'masuk',
+    'pemakaian',
+  ]);
+  const [canApproveAudit, setCanApproveAudit] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  const [editingAccount, setEditingAccount] = useState(null);
+  const [deletingAccount, setDeletingAccount] = useState(null);
+
+  const toggleMenuSelection = (menuId, currentList, setter) => {
+    if (currentList.includes(menuId)) {
+      if (currentList.length === 1) {
+        showNotice('Minimal 1 Menu', 'Setiap user minimal harus memiliki akses ke 1 halaman.');
+        return;
+      }
+      setter(currentList.filter((id) => id !== menuId));
+    } else {
+      setter([...currentList, menuId]);
+    }
+  };
+
+  const handleCreateSubmit = async (e) => {
+    e.preventDefault();
+    if (!name.trim() || !email.trim() || password.length < 6) {
+      showNotice(
+        'Data Akun Belum Lengkap',
+        'Pastikan nama, email valid, dan password minimal 6 karakter.'
+      );
+      return;
+    }
+
+    setSaving(true);
+    try {
+      await onCreateAccount({
+        email: email.trim(),
+        password,
+        name: name.trim(),
+        role: role.trim() || 'Junior Kitchen',
+        allowedMenus,
+        canApproveAudit,
+      });
+
+      setName('');
+      setEmail('');
+      setPassword('');
+      setRole('Junior Kitchen');
+      setAllowedMenus(['dashboard', 'grafik', 'stok', 'masuk', 'pemakaian']);
+      setCanApproveAudit(false);
+    } catch (err) {
+      showNotice('Gagal Membuat Akun', err.message || 'Periksa pengaturan Supabase Auth.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6 text-xs">
+      <div className="bg-gradient-to-r from-[#231914] to-[#1C1512] text-[#FAF5ED] rounded-2xl p-5 border border-[#382A22] flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm">
+        <div className="space-y-1">
+          <div className="inline-flex items-center gap-1.5 text-[#D9A760] font-extrabold text-[11px] uppercase tracking-wider">
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>Kontrol Akses Supabase Auth • Khusus Admin & Head Kitchen</span>
+          </div>
+          <h3 className="text-sm font-extrabold text-white">
+            Kelola Akun Staf & Pembagian Hak Akses Menu
+          </h3>
+          <p className="text-[11px] text-[#CBBBA8]">
+            Daftarkan akun email & password staf baru ke Supabase Authentication, atur menu yang boleh diakses, serta hak konfirmasi evaluasi & stock opname.
+          </p>
+        </div>
+        <span className="px-3.5 py-2 rounded-xl bg-[#2E221B] border border-[#4A382D] text-[#D9A760] font-extrabold self-start sm:self-auto">
+          Total {accounts.length} Akun Terdaftar
+        </span>
+      </div>
+
+      <form
+        onSubmit={handleCreateSubmit}
+        className="bg-white rounded-2xl border border-[#E5D7C4] p-5 shadow-2xs space-y-4"
+      >
+        <div className="border-b border-[#F1E8DC] pb-3">
+          <h3 className="text-sm font-extrabold text-[#1C1512]">Buat Akun User Baru</h3>
+          <p className="text-[11px] text-[#6E5D4F]">
+            Akun baru akan langsung terdaftar di Supabase Auth & tabel <code>profiles</code>.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div>
+            <label className="block font-bold text-slate-600 mb-1">Nama User / Staf</label>
+            <input
+              type="text"
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Contoh: Rico"
+              className="w-full px-3 py-2 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-bold focus:outline-none focus:ring-2 focus:ring-[#C88A3B]"
+            />
+          </div>
+
+          <div>
+            <label className="block font-bold text-slate-600 mb-1">Email Login</label>
+            <input
+              type="email"
+              required
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="rico@anakpanahkopi.co.id"
+              className="w-full px-3 py-2 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-bold focus:outline-none focus:ring-2 focus:ring-[#C88A3B]"
+            />
+          </div>
+
+          <div>
+            <label className="block font-bold text-slate-600 mb-1">Password (Min. 6 Karakter)</label>
+            <input
+              type="password"
+              required
+              minLength={6}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="Minimal 6 karakter"
+              className="w-full px-3 py-2 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-bold focus:outline-none focus:ring-2 focus:ring-[#C88A3B]"
+            />
+          </div>
+
+          <div>
+            <label className="block font-bold text-slate-600 mb-1">Jabatan / Role</label>
+            <select
+              value={role}
+              onChange={(e) => {
+                const nextRole = e.target.value;
+                setRole(nextRole);
+                if (nextRole === 'Admin' || nextRole === 'Head Kitchen') {
+                  setAllowedMenus(ALL_MENU_PERMISSIONS.map((m) => m.id));
+                  setCanApproveAudit(true);
+                }
+              }}
+              className="w-full px-3 py-2 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-bold focus:outline-none focus:ring-2 focus:ring-[#C88A3B]"
+            >
+              <option value="Admin">Admin</option>
+              <option value="Head Kitchen">Head Kitchen</option>
+              <option value="Kapten Kitchen">Kapten Kitchen</option>
+              <option value="Senior Kitchen">Senior Kitchen</option>
+              <option value="Junior Kitchen">Junior Kitchen</option>
+              <option value="Cook Helper">Cook Helper</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="p-4 rounded-xl bg-[#FAF6F0] border border-[#E5D7C4] space-y-3">
+          <p className="font-extrabold text-[#1C1512]">Pilih Menu yang Dapat Diakses User:</p>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-2">
+            {ALL_MENU_PERMISSIONS.map((menu) => {
+              const checked = allowedMenus.includes(menu.id);
+              return (
+                <label
+                  key={menu.id}
+                  className={`flex items-center gap-2 px-3 py-2 rounded-xl border cursor-pointer font-bold transition-colors ${
+                    checked
+                      ? 'bg-[#1C1512] text-[#FAF5ED] border-[#1C1512]'
+                      : 'bg-white text-[#5C4B3E] border-[#DFD2C0] hover:bg-[#F3E9DB]'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() =>
+                      toggleMenuSelection(menu.id, allowedMenus, setAllowedMenus)
+                    }
+                    className="w-3.5 h-3.5 rounded accent-[#C88A3B]"
+                  />
+                  <span className="truncate">{menu.label}</span>
+                </label>
+              );
+            })}
+          </div>
+
+          <label className="inline-flex items-center gap-2 pt-1 font-bold text-[#4A3B31] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={canApproveAudit}
+              onChange={(e) => setCanApproveAudit(e.target.checked)}
+              className="w-4 h-4 rounded border-slate-300"
+            />
+            <span>
+              Izinkan user ini melakukan Konfirmasi Penyesuaian Stok (Evaluasi Mingguan), Reversal Transaksi & Kunci Stock Opname
+            </span>
+          </label>
+        </div>
+
+        <div className="flex justify-end">
+          <button
+            type="submit"
+            disabled={saving}
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#1C1512] hover:bg-[#2F231E] disabled:opacity-50 text-[#FAF5ED] font-extrabold shadow-2xs"
+          >
+            <Plus className="w-4 h-4 text-[#D9A760]" />
+            <span>{saving ? 'Mendaftarkan Akun...' : 'Simpan & Buat Akun User'}</span>
+          </button>
+        </div>
+      </form>
+
+      <div className="bg-white rounded-2xl border border-[#E5D7C4] p-5 shadow-2xs space-y-3">
+        <h3 className="text-sm font-extrabold text-[#1C1512]">Daftar Akun Pengguna Aktif</h3>
+        <div className="overflow-x-auto border border-[#E5D7C4] rounded-xl">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="bg-gradient-to-r from-[#F9F3EA] to-[#F3E9DB] border-b border-[#E5D7C4] text-[#4A3B31]">
+                <th className="py-2.5 px-3 font-semibold">Nama & Email</th>
+                <th className="py-2.5 px-3 font-semibold">Jabatan</th>
+                <th className="py-2.5 px-3 font-semibold">Menu yang Diizinkan</th>
+                <th className="py-2.5 px-3 font-semibold text-center">Izin Audit / SO</th>
+                <th className="py-2.5 px-3 font-semibold text-right">Aksi</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {accounts.map((acc) => {
+                const isSelf = acc.id === currentUser.id;
+                const userMenus = acc.allowedMenus || ALL_MENU_PERMISSIONS.map((m) => m.id);
+                return (
+                  <tr key={acc.id} className="hover:bg-[#FAF6F0]/60">
+                    <td className="py-3 px-3">
+                      <p className="font-extrabold text-[#1C1512]">
+                        {acc.name}
+                        {isSelf && (
+                          <span className="ml-2 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">
+                            Sedang Login
+                          </span>
+                        )}
+                      </p>
+                      <p className="text-[11px] text-slate-500">{acc.email}</p>
+                    </td>
+                    <td className="py-3 px-3 font-semibold text-slate-700">{acc.role}</td>
+                    <td className="py-3 px-3">
+                      <div className="flex flex-wrap gap-1">
+                        {ALL_MENU_PERMISSIONS.filter((m) => userMenus.includes(m.id)).map((m) => (
+                          <span
+                            key={m.id}
+                            className="px-2 py-0.5 rounded-md bg-[#FAF5ED] border border-[#E5D7C4] text-[#5C4B3E] text-[10px] font-bold"
+                          >
+                            {m.label}
+                          </span>
+                        ))}
+                      </div>
+                    </td>
+                    <td className="py-3 px-3 text-center">
+                      {acc.canApproveAudit ? (
+                        <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">
+                          Penuh (Edit & Kunci)
+                        </span>
+                      ) : (
+                        <span className="px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold">
+                          Lihat Saja
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-3 px-3 text-right">
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setEditingAccount(acc)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-amber-50 text-amber-800 font-bold"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          <span>Atur Akses</span>
+                        </button>
+                        {!isSelf && (
+                          <button
+                            type="button"
+                            onClick={() => setDeletingAccount(acc)}
+                            className="p-1.5 rounded-lg border border-slate-200 hover:bg-rose-50 text-rose-600"
+                            title="Hapus Profil Akun"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+              {accounts.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="py-6 text-center text-slate-400">
+                    Belum ada profil user tambahan di tabel profiles.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {editingAccount && (
+        <EditAccountAccessModal
+          account={editingAccount}
+          onClose={() => setEditingAccount(null)}
+          onSave={async (updated) => {
+            await onUpdateAccount(updated);
+            setEditingAccount(null);
+          }}
+        />
+      )}
+
+      {deletingAccount && (
+        <ConfirmDialog
+          title={`Hapus Profil "${deletingAccount.name}"?`}
+          message={`Profil akses ${deletingAccount.name} (${deletingAccount.role}) akan dihapus dari daftar dapur. Lanjutkan?`}
+          confirmText="Ya, Hapus Profil"
+          danger
+          onCancel={() => setDeletingAccount(null)}
+          onConfirm={async () => {
+            await onDeleteAccount(deletingAccount.id);
+            setDeletingAccount(null);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function EditAccountAccessModal({ account, onClose, onSave }) {
+  const [name, setName] = useState(account.name);
+  const [role, setRole] = useState(account.role);
+  const [allowedMenus, setAllowedMenus] = useState(
+    account.allowedMenus || ALL_MENU_PERMISSIONS.map((m) => m.id)
+  );
+  const [canApproveAudit, setCanApproveAudit] = useState(Boolean(account.canApproveAudit));
+
+  const toggleMenu = (menuId) => {
+    if (allowedMenus.includes(menuId)) {
+      if (allowedMenus.length === 1) return;
+      setAllowedMenus(allowedMenus.filter((id) => id !== menuId));
+    } else {
+      setAllowedMenus([...allowedMenus, menuId]);
+    }
+  };
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    if (!name.trim()) return;
+    onSave({
+      ...account,
+      name: name.trim(),
+      role: role.trim() || account.role,
+      canApproveAudit,
+      allowedMenus,
+    });
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-4">
+      <form
+        onSubmit={handleSubmit}
+        className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl border border-slate-200 space-y-4 text-xs"
+      >
+        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+          <h3 className="text-sm font-extrabold text-slate-900">
+            Atur Hak Akses — {account.name}
+          </h3>
+          <button type="button" onClick={onClose} className="text-slate-400 hover:text-slate-700">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label className="block font-bold text-slate-600 mb-1">Nama User</label>
+            <input
+              type="text"
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              className="w-full px-3 py-2 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-bold"
+            />
+          </div>
+          <div>
+            <label className="block font-bold text-slate-600 mb-1">Jabatan</label>
+            <select
+              value={role}
+              onChange={(e) => setRole(e.target.value)}
+              className="w-full px-3 py-2 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-bold"
+            >
+              <option value="Admin">Admin</option>
+              <option value="Head Kitchen">Head Kitchen</option>
+              <option value="Kapten Kitchen">Kapten Kitchen</option>
+              <option value="Senior Kitchen">Senior Kitchen</option>
+              <option value="Junior Kitchen">Junior Kitchen</option>
+              <option value="Cook Helper">Cook Helper</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="p-3.5 rounded-xl bg-[#FAF6F0] border border-[#E5D7C4] space-y-2.5">
+          <p className="font-extrabold text-[#1C1512]">Menu yang Bisa Diakses:</p>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+            {ALL_MENU_PERMISSIONS.map((menu) => {
+              const checked = allowedMenus.includes(menu.id);
+              return (
+                <label
+                  key={menu.id}
+                  className={`flex items-center gap-2 px-2.5 py-2 rounded-lg border cursor-pointer font-bold ${
+                    checked
+                      ? 'bg-[#1C1512] text-[#FAF5ED] border-[#1C1512]'
+                      : 'bg-white text-[#5C4B3E] border-[#DFD2C0]'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() => toggleMenu(menu.id)}
+                    className="w-3.5 h-3.5 rounded"
+                  />
+                  <span>{menu.label}</span>
+                </label>
+              );
+            })}
+          </div>
+
+          <label className="flex items-start gap-2 pt-1 font-bold text-[#4A3B31] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={canApproveAudit}
+              onChange={(e) => setCanApproveAudit(e.target.checked)}
+              className="w-4 h-4 mt-0.5 rounded border-slate-300"
+            />
+            <span>
+              Izinkan Konfirmasi Penyesuaian Stok (Evaluasi Mingguan), Reversal & Kunci Stock Opname
+            </span>
+          </label>
+        </div>
+
+        <div className="flex justify-end gap-2 pt-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 rounded-xl border border-slate-200 font-semibold text-slate-600"
+          >
+            Batal
+          </button>
+          <button
+            type="submit"
+            className="px-4 py-2 rounded-xl bg-[#1C1512] text-[#FAF5ED] font-extrabold"
+          >
+            Simpan Perubahan Akses
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+// ============================================================================
+// 6. HALAMAN DASHBOARD INTERAKTIF & HALAMAN GRAFIK PEMAKAIAN TERPISAH
+// ============================================================================
+
+function DashboardPage({ items, batches, transactions, onNavigate }) {
+  const [selectedCard, setSelectedCard] = useState('menipis');
+  const todayIso = getTodayIso();
+  const endOfMonthIso = getEndOfMonthIso();
+  const nearExpiryThreshold = getOffsetDateIso(3);
+
+  const lowStockItems = items.filter(
+    (it) => Number(it.stock) > 0 && Number(it.stock) <= Number(it.minStock)
+  );
+  const outStockItems = items.filter((it) => Number(it.stock) <= 0);
+  const todayUsageTrx = transactions.filter(
+    (t) => t.type === 'PEMAKAIAN' && t.date === todayIso
+  );
+  const expiringBatches = batches.filter(
+    (b) =>
+      Number(b.remainingQty) > 0 &&
+      b.expiryDate &&
+      b.expiryDate <= nearExpiryThreshold
+  );
+
+  const cards = [
+    {
+      id: 'total',
+      title: 'Total Barang',
+      count: items.length,
+      unit: 'item',
+      sub: 'Bahan aktif di database',
+      accent: 'border-t-4 border-t-[#1C1512]',
+      countColor: 'text-[#1C1512]',
+    },
+    {
+      id: 'menipis',
+      title: 'Stok Menipis',
+      count: lowStockItems.length,
+      unit: 'item',
+      sub: 'Di bawah batas minimum',
+      accent: 'border-t-4 border-t-amber-500',
+      countColor: 'text-amber-600',
+    },
+    {
+      id: 'habis',
+      title: 'Stok Habis',
+      count: outStockItems.length,
+      unit: 'item',
+      sub: 'Segera pesan ulang',
+      accent: 'border-t-4 border-t-rose-500',
+      countColor: 'text-rose-600',
+    },
+    {
+      id: 'catatan',
+      title: 'Pemakaian Hari Ini',
+      count: todayUsageTrx.length,
+      unit: 'catatan',
+      sub: `${expiringBatches.length} batch mendekati expired`,
+      accent: 'border-t-4 border-t-emerald-600',
+      countColor: 'text-emerald-700',
+    },
+  ];
+
+  const displayedItems =
+    selectedCard === 'total'
+      ? items
+      : selectedCard === 'habis'
+      ? outStockItems
+      : lowStockItems;
+
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        {cards.map((card) => {
+          const isSelected = selectedCard === card.id;
+          return (
+            <button
+              key={card.id}
+              type="button"
+              onClick={() => setSelectedCard(card.id)}
+              className={`text-left bg-white rounded-2xl p-5 border transition-all shadow-2xs ${
+                card.accent
+              } ${
+                isSelected
+                  ? 'border-[#C88A3B] ring-2 ring-[#C88A3B]/25 bg-[#FFFDF9]'
+                  : 'border-[#E5D7C4] hover:border-[#C88A3B]/60'
+              }`}
+            >
+              <p className="text-xs font-bold text-[#6E5D4F]">{card.title}</p>
+              <div className="mt-2 flex items-baseline gap-1.5">
+                <span className={`text-2xl sm:text-3xl font-black ${card.countColor}`}>
+                  {card.count}
+                </span>
+                <span className="text-xs font-semibold text-slate-400">{card.unit}</span>
+              </div>
+              <p className="mt-1.5 text-[11px] text-slate-500">{card.sub}</p>
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <div className="lg:col-span-8 bg-white rounded-2xl border border-[#E5D7C4] p-5 shadow-2xs space-y-4">
+          <div className="flex items-center justify-between border-b border-[#F1E8DC] pb-3">
+            <h3 className="text-sm font-extrabold text-[#1C1512]">
+              {selectedCard === 'total' && 'A. Daftar Seluruh Stok Dapur'}
+              {selectedCard === 'menipis' && 'A. Daftar Stok Menipis (Di Bawah Minimum)'}
+              {selectedCard === 'habis' && 'A. Daftar Stok Habis (0 Stok)'}
+              {selectedCard === 'catatan' && 'A. Catatan Pemakaian Shift Hari Ini'}
+            </h3>
+            <button
+              type="button"
+              onClick={() => onNavigate(selectedCard === 'catatan' ? 'pemakaian' : 'stok')}
+              className="text-xs font-bold text-[#9A6B2F] hover:underline"
+            >
+              {selectedCard === 'catatan' ? 'Buka Pemakaian Shift →' : 'Kelola Daftar Stok →'}
+            </button>
+          </div>
+
+          {selectedCard === 'catatan' ? (
+            <div className="space-y-3 text-xs">
+              <div className="p-3.5 rounded-xl bg-[#FAF5ED] border border-[#E5D7C4] text-[#4A3B31] space-y-1">
+                <p className="font-extrabold text-[#1C1512] flex items-center gap-1.5">
+                  <Info className="w-4 h-4 text-[#C88A3B]" />
+                  <span>Cara Menggunakan Catatan Pemakaian Shift:</span>
+                </p>
+                <p className="leading-relaxed">
+                  1. Buka menu <strong>Pemakaian Shift</strong> setiap selesai Shift Pagi, Sore, atau Malam.
+                  <br />
+                  2. Isi angka pemakaian barang dan tulis keterangan singkat di kolom <strong>Catatan Shift</strong> agar kepala dapur mudah melacak penggunaan bahan.
+                </p>
+              </div>
+
+              {todayUsageTrx.length === 0 ? (
+                <p className="py-6 text-center text-slate-400">
+                  Belum ada catatan pemakaian shift untuk hari ini.
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {todayUsageTrx.map((trx) => (
+                    <div key={trx.id} className="py-2.5 flex items-center justify-between gap-3">
+                      <div>
+                        <p className="font-bold text-[#1C1512]">
+                          {trx.itemName}{' '}
+                          <span className="text-[11px] font-normal text-slate-500">
+                            • Shift {trx.shift || '-'} ({trx.staff})
+                          </span>
+                        </p>
+                        <p className="text-[11px] text-[#6E5D4F]">
+                          Catatan: <strong>{trx.note || '-'}</strong>
+                        </p>
+                      </div>
+                      <span className="font-extrabold text-rose-600">
+                        -{trx.qty} {trx.unit}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100 text-xs max-h-96 overflow-y-auto">
+              {displayedItems.length === 0 ? (
+                <p className="py-8 text-center text-slate-400">
+                  Tidak ada barang pada kategori ini. Semua kondisi stok aman.
+                </p>
+              ) : (
+                displayedItems.map((it) => {
+                  const st = getStockStatus(it);
+                  return (
+                    <div key={it.id} className="py-3 flex items-center justify-between gap-3">
+                      <div>
+                        <p className="font-bold text-[#1C1512]">{it.name}</p>
+                        <p className="text-[11px] text-slate-500">
+                          Kode: {it.itemCode} • Minimum: {it.minStock} {it.unit} • Kategori:{' '}
+                          {it.category}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2.5">
+                        <span className="font-extrabold text-[#1C1512]">
+                          {it.stock} {it.unit}
+                        </span>
+                        <span
+                          className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${st.badgeClass}`}
+                        >
+                          {st.label}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="lg:col-span-4 bg-white rounded-2xl border border-[#E5D7C4] p-5 shadow-2xs space-y-4">
+          <h3 className="text-sm font-extrabold text-[#1C1512] flex items-center gap-2">
+            <Calendar className="w-4 h-4 text-[#C88A3B]" />
+            <span>C. Jadwal & Peringatan Batch</span>
+          </h3>
+
+          <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-1">
+            <p className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-800">
+              BARANG MASUK MINGGUAN
+            </p>
+            <p className="text-sm font-extrabold text-[#1C1512]">Setiap Hari Rabu</p>
+            <p className="text-[11px] text-slate-600">
+              Penerimaan barang dari Kapital Logistik Salatiga.
+            </p>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-[#FAF5ED] border border-[#E5D7C4] space-y-1">
+            <p className="text-[10px] font-extrabold uppercase tracking-wider text-[#9A6B2F]">
+              STOCK OPNAME BULANAN
+            </p>
+            <p className="text-sm font-extrabold text-[#1C1512]">
+              Akhir Bulan ({formatDateID(endOfMonthIso)})
+            </p>
+            <p className="text-[11px] text-slate-600">
+              Hitung fisik seluruh bahan Basah & Kering di dapur.
+            </p>
+          </div>
+
+          {expiringBatches.length > 0 && (
+            <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 space-y-1.5 text-xs">
+              <p className="text-[10px] font-extrabold uppercase tracking-wider text-rose-800">
+                BATCH MENDEKATI EXPIRED ({expiringBatches.length})
+              </p>
+              <div className="space-y-1 max-h-28 overflow-y-auto">
+                {expiringBatches.slice(0, 4).map((b) => (
+                  <p key={b.id} className="text-[11px] text-rose-900 font-semibold">
+                    • {b.itemName} ({b.batchCode}) — Exp: {formatDateID(b.expiryDate)}
+                  </p>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => onNavigate('evaluasi')}
+            className="w-full py-2.5 px-4 rounded-xl bg-[#1C1512] hover:bg-[#2F231E] text-[#FAF5ED] text-xs font-extrabold transition-colors"
+          >
+            Buka Evaluasi Mingguan
+          </button>
+        </div>
+      </div>
+
+      <div className="bg-white rounded-2xl border border-[#E5D7C4] p-5 shadow-2xs space-y-3 text-xs">
+        <h3 className="text-sm font-extrabold text-[#1C1512]">B. Aktivitas Terakhir</h3>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="bg-[#FAF5ED] border-b border-[#E5D7C4] text-[#5C4B3E]">
+                <th className="py-2.5 px-3 font-semibold">Tanggal</th>
+                <th className="py-2.5 px-3 font-semibold">Jenis</th>
+                <th className="py-2.5 px-3 font-semibold">Nama Barang</th>
+                <th className="py-2.5 px-3 font-semibold">Jumlah</th>
+                <th className="py-2.5 px-3 font-semibold">Petugas</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {transactions.slice(0, 8).map((trx) => (
+                <tr key={trx.id}>
+                  <td className="py-2.5 px-3 text-slate-600">{formatDateID(trx.date)}</td>
+                  <td className="py-2.5 px-3">
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                        trx.type === 'MASUK'
+                          ? 'bg-emerald-50 text-emerald-700'
+                          : trx.type === 'PEMAKAIAN'
+                          ? 'bg-rose-50 text-rose-700'
+                          : trx.type === 'REVERSAL'
+                          ? 'bg-slate-100 text-slate-700'
+                          : 'bg-amber-50 text-amber-800'
+                      }`}
+                    >
+                      {trx.type === 'MASUK'
+                        ? 'Barang Masuk'
+                        : trx.type === 'PEMAKAIAN'
+                        ? `Pemakaian (${trx.shift || '-'})`
+                        : trx.type === 'REVERSAL'
+                        ? 'Reversal'
+                        : 'Penyesuaian'}
+                    </span>
+                  </td>
+                  <td className="py-2.5 px-3 font-bold text-[#1C1512]">{trx.itemName}</td>
+                  <td className="py-2.5 px-3 font-extrabold">
+                    {trx.signedQty > 0
+                      ? `+${trx.signedQty} ${trx.unit}`
+                      : `${trx.signedQty} ${trx.unit}`}
+                  </td>
+                  <td className="py-2.5 px-3 text-slate-500">{trx.staff}</td>
+                </tr>
+              ))}
+              {transactions.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="py-6 text-center text-slate-400">
+                    Belum ada riwayat transaksi di database.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function GrafikPemakaianPage({ items, transactions, showNotice }) {
+  const [periodMode, setPeriodMode] = useState('today');
+  const [customStart, setCustomStart] = useState(() => getOffsetDateIso(-7));
+  const [customEnd, setCustomEnd] = useState(() => getTodayIso());
+  const [categoryFilter, setCategoryFilter] = useState('Semua');
+
+  const activeRange =
+    periodMode === 'custom'
+      ? {
+          startIso: customStart <= customEnd ? customStart : customEnd,
+          endIso: customStart <= customEnd ? customEnd : customStart,
+          label: `Periode Pilihan (${formatDateID(customStart)} – ${formatDateID(customEnd)})`,
+        }
+      : getPeriodRange(periodMode);
+
+  const filteredTrx = transactions.filter(
+    (t) =>
+      t.type === 'PEMAKAIAN' &&
+      !t.isReversed &&
+      t.date >= activeRange.startIso &&
+      t.date <= activeRange.endIso
+  );
+
+  const usageRanking = items
+    .filter((it) => categoryFilter === 'Semua' || it.category === categoryFilter)
+    .map((it) => {
+      const itemTrx = filteredTrx.filter((t) => t.itemId === it.id);
+      const totalOut = itemTrx.reduce((sum, t) => sum + Number(t.qty || 0), 0);
+      return {
+        id: it.id,
+        itemCode: it.itemCode,
+        name: it.name,
+        unit: it.unit,
+        category: it.category,
+        totalOut: Number(totalOut.toFixed(2)),
+        trxCount: itemTrx.length,
+      };
+    })
+    .filter((r) => r.totalOut > 0)
+    .sort((a, b) => b.totalOut - a.totalOut);
+
+  const maxOutValue = usageRanking.length > 0 ? usageRanking[0].totalOut : 1;
+  const totalFreq = usageRanking.reduce((s, r) => s + r.trxCount, 0);
+
+  const periodTabs = [
+    { id: 'today', label: 'Hari Ini' },
+    { id: 'yesterday', label: 'Kemarin' },
+    { id: 'this_week', label: 'Minggu Ini' },
+    { id: 'last_week', label: 'Minggu Lalu' },
+    { id: 'this_month', label: 'Bulan Ini' },
+    { id: 'last_month', label: 'Bulan Lalu' },
+    { id: 'custom', label: 'Pilih Tanggal Lalu' },
+  ];
+
+  return (
+    <div className="space-y-6 text-xs">
+      <div className="bg-white rounded-2xl border border-[#E5D7C4] p-5 shadow-2xs space-y-4">
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 border-b border-[#F1E8DC] pb-3.5">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-[#FAF5ED] border border-[#E5D7C4] flex items-center justify-center text-[#C88A3B] shrink-0">
+              <BarChart3 className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-sm font-extrabold text-[#1C1512]">
+                Urutan Barang Paling Banyak Keluar — {activeRange.label}
+              </h3>
+              <p className="text-[11px] text-[#6E5D4F]">
+                Rentang data: <strong>{formatDateID(activeRange.startIso)}</strong> s/d{' '}
+                <strong>{formatDateID(activeRange.endIso)}</strong>
+              </p>
+            </div>
+          </div>
+
+          {usageRanking.length > 0 && (
+            <div className="inline-flex items-center gap-2 self-start xl:self-auto">
+              <button
+                type="button"
+                onClick={() => {
+                  downloadUsageChartImage({
+                    usageRanking,
+                    periodLabel: activeRange.label,
+                    cutoffIso: activeRange.startIso,
+                    todayIso: activeRange.endIso,
+                  });
+                  if (showNotice) {
+                    showNotice(
+                      'Gambar Grafik Diunduh',
+                      `Grafik ${activeRange.label} berhasil disimpan sebagai gambar PNG.`
+                    );
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#D8CBB8] bg-[#FAF5ED] hover:bg-[#F3E9DB] text-[#1C1512] font-bold transition-colors"
+              >
+                <Download className="w-3.5 h-3.5 text-[#C88A3B]" />
+                <span>Unduh Gambar (PNG)</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  downloadUsageChartExcel({
+                    usageRanking,
+                    periodLabel: activeRange.label,
+                    cutoffIso: activeRange.startIso,
+                    todayIso: activeRange.endIso,
+                  });
+                  if (showNotice) {
+                    showNotice(
+                      'Excel Grafik Diunduh',
+                      `Rekap pemakaian ${activeRange.label} berhasil diunduh ke Excel.`
+                    );
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold shadow-2xs transition-colors"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>Unduh Excel</span>
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex flex-wrap gap-1.5 p-1 rounded-xl bg-[#FAF5ED] border border-[#E5D7C4]">
+            {periodTabs.map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setPeriodMode(tab.id)}
+                className={`px-3 py-1.5 rounded-lg font-bold transition-all ${
+                  periodMode === tab.id
+                    ? 'bg-[#1C1512] text-[#FAF5ED] shadow-2xs'
+                    : 'text-[#6E5D4F] hover:text-[#1C1512]'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            {['Semua', 'Basah', 'Kering'].map((cat) => (
+              <button
+                key={cat}
+                type="button"
+                onClick={() => setCategoryFilter(cat)}
+                className={`px-3 py-1.5 rounded-xl font-bold border transition-colors ${
+                  categoryFilter === cat
+                    ? 'bg-[#C88A3B] text-[#1C1512] border-[#C88A3B]'
+                    : 'bg-white text-[#5C4B3E] border-[#DFD2C0] hover:bg-[#FAF5ED]'
+                }`}
+              >
+                {cat}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {periodMode === 'custom' && (
+          <div className="p-3.5 rounded-xl bg-[#FAF5ED] border border-[#E5D7C4] flex flex-wrap items-center gap-3">
+            <span className="font-bold text-[#4A3B31]">Cek Riwayat Tanggal:</span>
+            <div className="flex items-center gap-2">
+              <input
+                type="date"
+                value={customStart}
+                onChange={(e) => setCustomStart(e.target.value)}
+                className="px-3 py-1.5 bg-white text-slate-900 border border-[#DFD2C0] rounded-lg font-bold"
+              />
+              <span className="text-slate-500 font-semibold">s/d</span>
+              <input
+                type="date"
+                value={customEnd}
+                onChange={(e) => setCustomEnd(e.target.value)}
+                className="px-3 py-1.5 bg-white text-slate-900 border border-[#DFD2C0] rounded-lg font-bold"
+              />
+            </div>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="p-3.5 rounded-xl bg-[#FAF6F0] border border-[#E5D7C4]">
+            <p className="text-[11px] font-bold text-[#6E5D4F]">Paling Banyak Keluar (#1)</p>
+            <p className="text-sm font-extrabold text-[#1C1512] mt-1 truncate">
+              {usageRanking[0]
+                ? `${usageRanking[0].name} (${usageRanking[0].totalOut} ${usageRanking[0].unit})`
+                : '-'}
+            </p>
+          </div>
+          <div className="p-3.5 rounded-xl bg-[#FAF6F0] border border-[#E5D7C4]">
+            <p className="text-[11px] font-bold text-[#6E5D4F]">Jenis Barang Terpakai</p>
+            <p className="text-sm font-extrabold text-[#1C1512] mt-1">
+              {usageRanking.length} item
+            </p>
+          </div>
+          <div className="p-3.5 rounded-xl bg-[#FAF6F0] border border-[#E5D7C4]">
+            <p className="text-[11px] font-bold text-[#6E5D4F]">Total Input Pemakaian Shift</p>
+            <p className="text-sm font-extrabold text-[#1C1512] mt-1">{totalFreq} kali catatan</p>
+          </div>
+        </div>
+
+        {usageRanking.length === 0 ? (
+          <div className="py-12 text-center text-slate-400 border border-dashed border-[#E5D7C4] rounded-2xl">
+            Belum ada catatan pemakaian barang pada periode <strong>{activeRange.label}</strong> (
+            {formatDateID(activeRange.startIso)} – {formatDateID(activeRange.endIso)}).
+          </div>
+        ) : (
+          <div className="space-y-3.5 pt-2">
+            {usageRanking.map((row, idx) => {
+              const pct = Math.max(6, Math.round((row.totalOut / maxOutValue) * 100));
+              const isTop = idx === 0;
+              return (
+                <div key={row.id} className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className={`w-6 h-6 rounded-lg flex items-center justify-center text-[11px] font-extrabold shrink-0 ${
+                          isTop
+                            ? 'bg-[#C88A3B] text-[#1C1512]'
+                            : 'bg-[#FAF5ED] text-[#5C4B3E] border border-[#E5D7C4]'
+                        }`}
+                      >
+                        {idx + 1}
+                      </span>
+                      <span className="font-bold text-[#1C1512] truncate">{row.name}</span>
+                      <span className="text-[10px] font-mono text-slate-400 hidden sm:inline">
+                        {row.itemCode}
+                      </span>
+                      <span
+                        className={`text-[10px] px-1.5 py-0.5 rounded font-bold ${
+                          row.category === 'Basah'
+                            ? 'bg-sky-50 text-sky-700'
+                            : 'bg-orange-50 text-orange-700'
+                        }`}
+                      >
+                        {row.category}
+                      </span>
+                    </div>
+                    <div className="shrink-0 font-extrabold text-[#1C1512]">
+                      {row.totalOut}{' '}
+                      <span className="font-semibold text-slate-500">{row.unit}</span>
+                      <span className="ml-2 text-[10px] font-normal text-slate-400">
+                        ({row.trxCount}x keluar)
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="w-full h-3.5 bg-[#F4ECE1] rounded-full overflow-hidden">
+                    <div
+                      style={{ width: `${pct}%` }}
+                      className={`h-full rounded-full transition-all duration-300 ${
+                        isTop
+                          ? 'bg-gradient-to-r from-[#C88A3B] to-[#A86D24]'
+                          : 'bg-[#2E231E]'
+                      }`}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// 7. HALAMAN DAFTAR STOK
+// ============================================================================
+
+function DaftarStokPage({
+  items,
+  batches,
+  transactions,
+  onAddItem,
+  onBulkAddItems,
+  onSeedApkCatalog,
+  onUpdateItem,
+  onDeleteItem,
+  onBulkDeleteItems,
+  onRequestGeminiKey,
+  showNotice,
+}) {
+  const [search, setSearch] = useState('');
+  const [catFilter, setCatFilter] = useState('Semua');
+  const [selectedIds, setSelectedIds] = useState([]);
+
+  const [showAddModal, setShowAddModal] = useState(false);
+  const [editingItem, setEditingItem] = useState(null);
+  const [detailItem, setDetailItem] = useState(null);
+  const [deletingItem, setDeletingItem] = useState(null);
+  const [showBulkDeleteConfirm, setShowBulkDeleteConfirm] = useState(false);
+  const [seeding, setSeeding] = useState(false);
+
+  const [cropRawImage, setCropRawImage] = useState(null);
+  const [isScanningPhoto, setIsScanningPhoto] = useState(false);
+  const [scannedCatalogItems, setScannedCatalogItems] = useState(null);
+
+  const filteredItems = items.filter((it) => {
+    const matchSearch =
+      it.name.toLowerCase().includes(search.toLowerCase()) ||
+      (it.itemCode || '').toLowerCase().includes(search.toLowerCase());
+    const matchCat = catFilter === 'Semua' || it.category === catFilter;
+    return matchSearch && matchCat;
+  });
+
+  const allVisibleSelected =
+    filteredItems.length > 0 && filteredItems.every((it) => selectedIds.includes(it.id));
+
+  const toggleSelectAll = () => {
+    if (allVisibleSelected) {
+      setSelectedIds([]);
+    } else {
+      setSelectedIds(filteredItems.map((it) => it.id));
+    }
+  };
+
+  const toggleSelectOne = (id) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const handleSelectCatalogPhoto = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      setCropRawImage(reader.result);
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  const handleProcessCatalogPhoto = async (croppedDataUrl) => {
+    setCropRawImage(null);
+    setIsScanningPhoto(true);
+    try {
+      const prompt = `Baca daftar barang dari foto tabel ini (Surat Jalan / Daftar Stok Dapur).
+Kembalikan JSON dengan format:
+{ "items": [ { "itemCode": "kode barang jika ada", "name": "nama barang", "stock": 0, "unit": "pcs/kg/pack/dll", "category": "Basah atau Kering" } ] }
+Aturan kategori:
+- Bahan segar, daging, ayam, keju, susu, saus cair, frozen food masuk "Basah".
+- Bahan kering, tepung, kentang beku/kering, kopi bubuk, sirup botol, kemasan masuk "Kering".`;
+
+      const res = await scanImageWithGemini(croppedDataUrl, prompt);
+      const parsed = Array.isArray(res?.items) ? res.items : [];
+      if (parsed.length === 0) {
+        showNotice('Tidak Terbaca', 'Tidak ditemukan daftar barang pada foto yang dipilih.');
+      } else {
+        setScannedCatalogItems(
+          parsed.map((p, i) => ({
+            itemCode: p.itemCode || `KTC-00${i + 1}`,
+            name: p.name || 'Barang Baru',
+            stock: Number(p.stock || 0),
+            unit: p.unit || 'pcs',
+            minStock: 10,
+            category: p.category === 'Kering' ? 'Kering' : 'Basah',
+          }))
+        );
+      }
+    } catch (err) {
+      if (err.message === 'MISSING_GEMINI_KEY' && onRequestGeminiKey) {
+        onRequestGeminiKey(() => handleProcessCatalogPhoto(croppedDataUrl));
+      } else {
+        showNotice('Gagal Membaca Foto', err.message || 'Pastikan foto jelas dan terang.');
+      }
+    } finally {
+      setIsScanningPhoto(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4 text-xs">
+      {items.length === 0 && (
+        <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <Database className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-extrabold text-amber-950">
+                Database Daftar Stok Masih Kosong
+              </p>
+              <p className="text-[11px] text-amber-800 mt-0.5">
+                Anda dapat mengisi otomatis seluruh 58 item katalog dasar APK Salatiga (Ayam Geprek, Beef Dabu-Dabu, Sauce Brown Butter, dll.) ke tabel <code>inventory_items</code> dengan satu klik.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={seeding}
+            onClick={async () => {
+              setSeeding(true);
+              try {
+                await onSeedApkCatalog();
+              } finally {
+                setSeeding(false);
+              }
+            }}
+            className="px-4 py-2 rounded-xl bg-[#1C1512] hover:bg-[#2F231E] text-[#FAF5ED] font-extrabold shrink-0"
+          >
+            {seeding ? 'Mengisi Katalog...' : 'Isi 58 Katalog APK Salatiga'}
+          </button>
+        </div>
+      )}
+
+      <div className="bg-white rounded-2xl border border-[#E5D7C4] p-4 shadow-2xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 flex-1">
+          <div className="relative flex-1 max-w-xs">
+            <Search className="w-4 h-4 text-[#9E8870] absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Cari kode atau nama barang..."
+              className="w-full pl-9 pr-3 py-2 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#C88A3B]"
+            />
+          </div>
+
+          <div className="flex gap-1.5">
+            {['Semua', ...CATEGORIES].map((cat) => (
+              <button
+                key={cat}
+                type="button"
+                onClick={() => setCatFilter(cat)}
+                className={`px-3 py-2 rounded-xl font-bold border transition-colors ${
+                  catFilter === cat
+                    ? 'bg-[#1C1512] text-[#FAF5ED] border-[#1C1512]'
+                    : 'bg-[#FAF5ED] text-[#5C4B3E] border-[#E5D7C4] hover:bg-[#F3E9DB]'
+                }`}
+              >
+                {cat}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {selectedIds.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowBulkDeleteConfirm(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold shadow-2xs"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Hapus Terpilih ({selectedIds.length})</span>
+            </button>
+          )}
+
+          <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#FAF5ED] hover:bg-[#F3E9DB] text-[#1C1512] border border-[#D8CBB8] font-bold cursor-pointer">
+            <Camera className="w-4 h-4 text-[#C88A3B]" />
+            <span>{isScanningPhoto ? 'Membaca Foto...' : 'Upload Foto Otomatis'}</span>
+            <input
+              type="file"
+              accept="image/*"
+              onChange={handleSelectCatalogPhoto}
+              disabled={isScanningPhoto}
+              className="hidden"
+            />
+          </label>
+
+          <button
+            type="button"
+            onClick={() => setShowAddModal(true)}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1C1512] hover:bg-[#2F231E] text-[#FAF5ED] font-extrabold shadow-2xs"
+          >
+            <Plus className="w-4 h-4 text-[#D9A760]" />
+            <span>Tambah Barang</span>
+          </button>
+        </div>
+      </div>
+
+      <div className="bg-white rounded-2xl border border-[#E5D7C4] overflow-hidden shadow-2xs">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="bg-gradient-to-r from-[#F9F3EA] to-[#F3E9DB] border-b border-[#E5D7C4] text-[#4A3B31]">
+                <th className="py-3 px-3 w-10 text-center">
+                  <input
+                    type="checkbox"
+                    checked={allVisibleSelected}
+                    onChange={toggleSelectAll}
+                    className="w-4 h-4 rounded border-slate-300"
+                  />
+                </th>
+                <th className="py-3 px-3 font-semibold">Kode Barang</th>
+                <th className="py-3 px-3 font-semibold">Nama Barang</th>
+                <th className="py-3 px-3 font-semibold">Kategori</th>
+                <th className="py-3 px-3 font-semibold text-right">Stok Saat Ini</th>
+                <th className="py-3 px-3 font-semibold">Satuan</th>
+                <th className="py-3 px-3 font-semibold text-right">Minimum Stok</th>
+                <th className="py-3 px-3 font-semibold text-center">Status</th>
+                <th className="py-3 px-3 font-semibold text-right">Aksi</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {filteredItems.map((it) => {
+                const st = getStockStatus(it);
+                const checked = selectedIds.includes(it.id);
+                return (
+                  <tr
+                    key={it.id}
+                    className={checked ? 'bg-amber-50/50' : 'hover:bg-[#FAF6F0]/60'}
+                  >
+                    <td className="py-3 px-3 text-center">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleSelectOne(it.id)}
+                        className="w-4 h-4 rounded border-slate-300"
+                      />
+                    </td>
+                    <td className="py-3 px-3 font-mono text-[11px] text-slate-500">
+                      {it.itemCode}
+                    </td>
+                    <td className="py-3 px-3 font-bold text-[#1C1512]">{it.name}</td>
+                    <td className="py-3 px-3">
+                      <span
+                        className={`px-2 py-0.5 rounded-md text-[11px] font-bold ${
+                          it.category === 'Basah'
+                            ? 'bg-sky-50 text-sky-700'
+                            : 'bg-orange-50 text-orange-700'
+                        }`}
+                      >
+                        {it.category}
+                      </span>
+                    </td>
+                    <td className="py-3 px-3 text-right font-extrabold text-[#1C1512]">
+                      {it.stock}
+                    </td>
+                    <td className="py-3 px-3 text-slate-600 font-semibold">{it.unit}</td>
+                    <td className="py-3 px-3 text-right text-slate-500">{it.minStock}</td>
+                    <td className="py-3 px-3 text-center">
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${st.badgeClass}`}
+                      >
+                        {st.label}
+                      </span>
+                    </td>
+                    <td className="py-3 px-3 text-right">
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setDetailItem(it)}
+                          className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-600"
+                          title="Detail Batch & Riwayat"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingItem(it)}
+                          className="p-1.5 rounded-lg border border-slate-200 hover:bg-amber-50 text-amber-700"
+                          title="Ubah Barang"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeletingItem(it)}
+                          className="p-1.5 rounded-lg border border-slate-200 hover:bg-rose-50 text-rose-600"
+                          title="Hapus Barang"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+              {filteredItems.length === 0 && (
+                <tr>
+                  <td colSpan={9} className="py-8 text-center text-slate-400">
+                    Tidak ada barang yang ditemukan.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {showAddModal && (
+        <ItemFormModal
+          title="Tambah Barang Baru"
+          onClose={() => setShowAddModal(false)}
+          onSave={async (data) => {
+            await onAddItem(data);
+            setShowAddModal(false);
+          }}
+        />
+      )}
+
+      {editingItem && (
+        <ItemFormModal
+          title={`Ubah Barang — ${editingItem.name}`}
+          initialData={editingItem}
+          isEdit
+          onClose={() => setEditingItem(null)}
+          onSave={async (data) => {
+            await onUpdateItem({ ...editingItem, ...data });
+            setEditingItem(null);
+          }}
+        />
+      )}
+
+      {detailItem && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-xl w-full p-6 shadow-xl border border-slate-200 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <span className="font-mono text-[10px] text-slate-400">
+                  {detailItem.itemCode}
+                </span>
+                <h3 className="font-extrabold text-slate-900 text-sm">{detailItem.name}</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDetailItem(null)}
+                className="text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              <p className="font-bold text-slate-700">Batch Aktif (batch_balances):</p>
+              <div className="border border-slate-200 rounded-xl overflow-hidden">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 border-b border-slate-200">
+                    <tr>
+                      <th className="py-2 px-3">Batch / DO</th>
+                      <th className="py-2 px-3">Expired</th>
+                      <th className="py-2 px-3 text-right">Sisa</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {batches
+                      .filter((b) => b.itemId === detailItem.id)
+                      .map((b) => (
+                        <tr key={b.id}>
+                          <td className="py-2 px-3 font-mono">{b.batchCode}</td>
+                          <td className="py-2 px-3">{formatDateID(b.expiryDate)}</td>
+                          <td className="py-2 px-3 text-right font-bold">
+                            {b.remainingQty} {b.unit}
+                          </td>
+                        </tr>
+                      ))}
+                    {batches.filter((b) => b.itemId === detailItem.id).length === 0 && (
+                      <tr>
+                        <td colSpan={3} className="py-4 text-center text-slate-400">
+                          Belum ada data batch untuk barang ini.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <p className="font-bold text-slate-700">Riwayat Transaksi Terakhir:</p>
+              <div className="max-h-40 overflow-y-auto border border-slate-200 rounded-xl divide-y divide-slate-100">
+                {transactions
+                  .filter((t) => t.itemId === detailItem.id)
+                  .map((t) => (
+                    <div key={t.id} className="px-3 py-2 flex justify-between">
+                      <span>
+                        {formatDateID(t.date)} • {t.type}
+                      </span>
+                      <span className="font-bold">
+                        {t.signedQty > 0 ? `+${t.signedQty}` : t.signedQty} {t.unit}
+                      </span>
+                    </div>
+                  ))}
+              </div>
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setDetailItem(null)}
+                className="px-4 py-2 rounded-xl bg-slate-900 text-white font-semibold"
+              >
+                Tutup
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {deletingItem && (
+        <ConfirmDialog
+          title={`Hapus "${deletingItem.name}"?`}
+          message="Barang ini akan dinonaktifkan dari Daftar Stok aktif (riwayat transaksi historis tetap terjaga di database). Lanjutkan?"
+          confirmText="Ya, Hapus"
+          danger
+          onCancel={() => setDeletingItem(null)}
+          onConfirm={async () => {
+            await onDeleteItem(deletingItem.id);
+            setSelectedIds((prev) => prev.filter((id) => id !== deletingItem.id));
+            setDeletingItem(null);
+          }}
+        />
+      )}
+
+      {showBulkDeleteConfirm && (
+        <ConfirmDialog
+          title={`Hapus ${selectedIds.length} Barang Terpilih?`}
+          message="Seluruh barang yang dicentang akan dinonaktifkan dari Daftar Stok aktif. Lanjutkan?"
+          confirmText={`Ya, Hapus ${selectedIds.length} Barang`}
+          danger
+          onCancel={() => setShowBulkDeleteConfirm(false)}
+          onConfirm={async () => {
+            await onBulkDeleteItems(selectedIds);
+            setSelectedIds([]);
+            setShowBulkDeleteConfirm(false);
+          }}
+        />
+      )}
+
+      {cropRawImage && (
+        <ImageCropModal
+          imageSrc={cropRawImage}
+          onCancel={() => setCropRawImage(null)}
+          onConfirmCrop={handleProcessCatalogPhoto}
+        />
+      )}
+
+      {scannedCatalogItems && (
+        <ScannedCatalogReviewModal
+          scannedItems={scannedCatalogItems}
+          onCancel={() => setScannedCatalogItems(null)}
+          onConfirm={async (finalList) => {
+            await onBulkAddItems(finalList);
+            setScannedCatalogItems(null);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function ItemFormModal({ title, initialData, isEdit = false, onClose, onSave }) {
+  const [itemCode, setItemCode] = useState(initialData?.itemCode || 'PF-KTC-001');
+  const [name, setName] = useState(initialData?.name || '');
+  const [category, setCategory] = useState(initialData?.category || 'Basah');
+  const [stock, setStock] = useState(initialData?.stock ?? 0);
+  const [unit, setUnit] = useState(initialData?.unit || 'pcs');
+  const [minStock, setMinStock] = useState(initialData?.minStock ?? 10);
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    if (!name.trim()) return;
+    onSave({
+      itemCode: itemCode.trim() || 'KTC-001',
+      name: name.trim(),
+      category,
+      stock: Number(stock || 0),
+      unit: unit.trim() || 'pcs',
+      minStock: Number(minStock || 0),
+    });
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+      <form
+        onSubmit={handleSubmit}
+        className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-slate-200 space-y-4 text-xs"
+      >
+        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+          <h3 className="text-sm font-extrabold text-slate-900">{title}</h3>
+          <button type="button" onClick={onClose} className="text-slate-400 hover:text-slate-700">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="block font-bold text-slate-600 mb-1">Kode Barang</label>
+            <input
+              type="text"
+              required
+              value={itemCode}
+              onChange={(e) => setItemCode(e.target.value)}
+              className="w-full px-3 py-2 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-mono"
+            />
+          </div>
+          <div>
+            <label className="block font-bold text-slate-600 mb-1">Kategori</label>
+            <select
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+              className="w-full px-3 py-2 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-bold"
+            >
+              {CATEGORIES.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <label className="block font-bold text-slate-600 mb-1">Nama Barang</label>
+          <input
+            type="text"
+            required
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Contoh: Chicken Katsu"
+            className="w-full px-3 py-2 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-bold"
+          />
+        </div>
+
+        <div className="grid grid-cols-3 gap-3">
+          <div>
+            <label className="block font-bold text-slate-600 mb-1">
+              {isEdit ? 'Stok Sistem' : 'Stok Awal'}
+            </label>
+            <input
+              type="number"
+              step="any"
+              min="0"
+              disabled={isEdit}
+              value={stock}
+              onChange={(e) => setStock(e.target.value)}
+              className="w-full px-3 py-2 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-extrabold disabled:bg-slate-100"
+            />
+          </div>
+          <div>
+            <label className="block font-bold text-slate-600 mb-1">Satuan</label>
+            <input
+              list="modal-unit-opts"
+              required
+              value={unit}
+              onChange={(e) => setUnit(e.target.value)}
+              className="w-full px-3 py-2 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-semibold"
+            />
+            <datalist id="modal-unit-opts">
+              {UNIT_OPTIONS.map((u) => (
+                <option key={u} value={u} />
+              ))}
+            </datalist>
+          </div>
+          <div>
+            <label className="block font-bold text-slate-600 mb-1">Min. Stok</label>
+            <input
+              type="number"
+              step="any"
+              min="0"
+              required
+              value={minStock}
+              onChange={(e) => setMinStock(e.target.value)}
+              className="w-full px-3 py-2 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-bold"
+            />
+          </div>
+        </div>
+
+        {isEdit && (
+          <p className="text-[11px] text-slate-500">
+            *Jumlah stok hanya berubah melalui transaksi Barang Masuk, Pemakaian Shift, atau Penyesuaian Evaluasi/SO.
+          </p>
+        )}
+
+        <div className="flex justify-end gap-2 pt-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 rounded-xl border border-slate-200 font-semibold text-slate-600"
+          >
+            Batal
+          </button>
+          <button
+            type="submit"
+            className="px-4 py-2 rounded-xl bg-[#1C1512] text-[#FAF5ED] font-extrabold"
+          >
+            Simpan Barang
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+function ScannedCatalogReviewModal({ scannedItems, onCancel, onConfirm }) {
+  const [rows, setRows] = useState(scannedItems);
+
+  const updateRow = (idx, patch) => {
+    setRows((prev) => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+      <div className="bg-white rounded-2xl max-w-3xl w-full p-6 shadow-2xl border border-slate-200 flex flex-col max-h-[88vh] space-y-4 text-xs">
+        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+          <div>
+            <h3 className="text-sm font-extrabold text-slate-900">
+              Hasil Pembacaan Foto ({rows.length} Barang)
+            </h3>
+            <p className="text-[11px] text-slate-500">
+              Sesuaikan Kode Barang, Nama, atau Kategori (Basah/Kering) sebelum disimpan ke Daftar Stok.
+            </p>
+          </div>
+          <button type="button" onClick={onCancel} className="text-slate-400 hover:text-slate-700">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-auto border border-slate-200 rounded-xl">
+          <table className="w-full text-left border-collapse">
+            <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 sticky top-0">
+              <tr>
+                <th className="py-2 px-3">Kode Barang</th>
+                <th className="py-2 px-3">Nama Barang</th>
+                <th className="py-2 px-3">Kategori</th>
+                <th className="py-2 px-3 w-20">Stok</th>
+                <th className="py-2 px-3 w-20">Satuan</th>
+                <th className="py-2 px-3 w-10"></th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {rows.map((r, idx) => (
+                <tr key={idx}>
+                  <td className="py-2 px-3">
+                    <input
+                      type="text"
+                      value={r.itemCode}
+                      onChange={(e) => updateRow(idx, { itemCode: e.target.value })}
+                      className="w-full px-2 py-1 bg-white text-slate-900 border border-slate-300 rounded font-mono"
+                    />
+                  </td>
+                  <td className="py-2 px-3">
+                    <input
+                      type="text"
+                      value={r.name}
+                      onChange={(e) => updateRow(idx, { name: e.target.value })}
+                      className="w-full px-2 py-1 bg-white text-slate-900 border border-slate-300 rounded font-bold"
+                    />
+                  </td>
+                  <td className="py-2 px-3">
+                    <select
+                      value={r.category}
+                      onChange={(e) => updateRow(idx, { category: e.target.value })}
+                      className="px-2 py-1 bg-white text-slate-900 border border-slate-300 rounded font-semibold"
+                    >
+                      <option value="Basah">Basah</option>
+                      <option value="Kering">Kering</option>
+                    </select>
+                  </td>
+                  <td className="py-2 px-3">
+                    <input
+                      type="number"
+                      value={r.stock}
+                      onChange={(e) => updateRow(idx, { stock: Number(e.target.value) })}
+                      className="w-full px-2 py-1 bg-white text-slate-900 border border-slate-300 rounded font-bold"
+                    />
+                  </td>
+                  <td className="py-2 px-3">
+                    <input
+                      type="text"
+                      value={r.unit}
+                      onChange={(e) => updateRow(idx, { unit: e.target.value })}
+                      className="w-full px-2 py-1 bg-white text-slate-900 border border-slate-300 rounded"
+                    />
+                  </td>
+                  <td className="py-2 px-3 text-right">
+                    <button
+                      type="button"
+                      onClick={() => setRows((prev) => prev.filter((_, i) => i !== idx))}
+                      className="text-rose-600 hover:text-rose-800"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="px-4 py-2 rounded-xl border border-slate-200 font-semibold text-slate-600"
+          >
+            Batal
+          </button>
+          <button
+            type="button"
+            onClick={() => onConfirm(rows)}
+            className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold"
+          >
+            Simpan ke Daftar Stok ({rows.length})
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// 8. KOMPONEN PENCARIAN NAMA & KODE BARANG AUTOCOMPLETE
+// ============================================================================
+
+function ItemSearchSelect({ items, selectedItemId, onSelectItem }) {
+  const selected = items.find((i) => i.id === selectedItemId);
+  const [query, setQuery] = useState(selected ? `${selected.itemCode} — ${selected.name}` : '');
+  const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    const found = items.find((i) => i.id === selectedItemId);
+    if (found) {
+      setQuery(`${found.itemCode} — ${found.name}`);
+    } else if (!selectedItemId) {
+      setQuery('');
+    }
+  }, [selectedItemId, items]);
+
+  const matches = items.filter(
+    (it) =>
+      it.name.toLowerCase().includes(query.toLowerCase()) ||
+      (it.itemCode || '').toLowerCase().includes(query.toLowerCase())
+  );
+
+  return (
+    <div className="relative">
+      <div className="relative">
+        <input
+          type="text"
+          value={query}
+          onFocus={() => setOpen(true)}
+          onBlur={() => setTimeout(() => setOpen(false), 180)}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setOpen(true);
+          }}
+          placeholder="Ketik kode atau nama barang..."
+          className="w-full px-3 py-1.5 pr-7 bg-white text-slate-900 border border-[#DFD2C0] rounded-lg font-bold focus:outline-none focus:ring-2 focus:ring-[#C88A3B]"
+        />
+        <ChevronDown className="w-3.5 h-3.5 text-slate-400 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+      </div>
+
+      {open && (
+        <div className="absolute z-30 mt-1 w-full max-h-48 overflow-y-auto bg-white border border-[#DFD2C0] rounded-xl shadow-lg divide-y divide-slate-100">
+          {matches.map((it) => (
+            <button
+              key={it.id}
+              type="button"
+              onMouseDown={() => {
+                onSelectItem(it);
+                setQuery(`${it.itemCode} — ${it.name}`);
+                setOpen(false);
+              }}
+              className="w-full text-left px-3 py-2 hover:bg-[#FAF5ED] flex items-center justify-between"
+            >
+              <div>
+                <p className="font-bold text-[#1C1512]">{it.name}</p>
+                <p className="text-[10px] font-mono text-slate-400">{it.itemCode}</p>
+              </div>
+              <span className="text-[11px] font-semibold text-slate-500">
+                Stok: {it.stock} {it.unit}
+              </span>
+            </button>
+          ))}
+          {matches.length === 0 && (
+            <div className="px-3 py-2.5 text-slate-400">Barang tidak ditemukan di Daftar Stok.</div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ============================================================================
+// 9. HALAMAN BARANG MASUK
+// ============================================================================
+
+function BarangMasukPage({
+  items,
+  batches,
+  transactions,
+  currentUser,
+  canApproveAudit,
+  onConfirmStockIn,
+  onReverseTransaction,
+  onRequestGeminiKey,
+  showNotice,
+}) {
+  const [date, setDate] = useState(() => getTodayIso());
+  const [note, setNote] = useState('Penerimaan Mingguan Rabu (Kapital Logistik)');
+  const staff = `${currentUser.name} (${currentUser.role})`;
+
+  const [rows, setRows] = useState([
+    {
+      rowId: 'r-1',
+      itemId: items[0]?.id || '',
+      qty: '',
+      unit: items[0]?.unit || 'pcs',
+      batchCode: 'DO.2026.12.001',
+      expiryDate: getOffsetDateIso(7),
+    },
+  ]);
+
+  useEffect(() => {
+    setRows((prev) =>
+      prev.map((r) =>
+        !r.itemId && items[0]
+          ? { ...r, itemId: items[0].id, unit: items[0].unit || 'pcs' }
+          : r
+      )
+    );
+  }, [items]);
+
+  const [cropRawImage, setCropRawImage] = useState(null);
+  const [isScanningSurat, setIsScanningSurat] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState('');
+  const [reversingTrx, setReversingTrx] = useState(null);
+
+  const addRow = () => {
+    const defaultItem = items[0];
+    setRows((prev) => [
+      ...prev,
+      {
+        rowId: `r-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        itemId: defaultItem?.id || '',
+        qty: '',
+        unit: defaultItem?.unit || 'pcs',
+        batchCode: `DO.2026.12.00${prev.length + 1}`,
+        expiryDate: getOffsetDateIso(7),
+      },
+    ]);
+  };
+
+  const updateRow = (rowId, patch) => {
+    setRows((prev) => prev.map((r) => (r.rowId === rowId ? { ...r, ...patch } : r)));
+  };
+
+  const removeRow = (rowId) => {
+    setRows((prev) => (prev.length > 1 ? prev.filter((r) => r.rowId !== rowId) : prev));
+  };
+
+  const handleUploadSurat = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => setCropRawImage(reader.result);
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  const handleProcessSuratKapitalan = async (croppedDataUrl) => {
+    setCropRawImage(null);
+    setIsScanningSurat(true);
+    try {
+      const catalogListText = items
+        .map((i) => `- Kode: "${i.itemCode}", Nama: "${i.name}", Satuan Default: "${i.unit}"`)
+        .join('\n');
+
+      const prompt = `Kamu membaca foto Surat Jalan Kapital Logistik untuk dapur Anak Panah Kopi Salatiga.
+HANYA cocokkan barang yang ada di Daftar Stok berikut (abaikan barang lain yang tidak ada di daftar ini):
+${catalogListText}
+
+Kembalikan JSON dengan format:
+{
+  "doNumber": "nomor DO jika terbaca",
+  "matchedItems": [
+    { "itemCode": "kode barang yang cocok", "name": "nama barang", "qty": 10, "unit": "pack/pcs/kg" }
+  ]
+}`;
+
+      const res = await scanImageWithGemini(croppedDataUrl, prompt);
+      const matched = Array.isArray(res?.matchedItems) ? res.matchedItems : [];
+      const doNum = res?.doNumber || 'DO.2026.12.001';
+
+      const mappedRows = [];
+      matched.forEach((m, idx) => {
+        const found = findBestMatchingStockItem(items, m.itemCode, m.name);
+        if (found) {
+          mappedRows.push({
+            rowId: `scan-${Date.now()}-${idx}`,
+            itemId: found.id,
+            qty: String(m.qty || 1),
+            unit: m.unit || found.unit,
+            batchCode: doNum,
+            expiryDate: getOffsetDateIso(7),
+          });
+        }
+      });
+
+      if (mappedRows.length > 0) {
+        setRows(mappedRows);
+        setNote(`Surat Jalan Kapital Logistik (${doNum})`);
+        showNotice(
+          'Surat Kapitalan Terbaca',
+          `${mappedRows.length} barang yang cocok dengan Daftar Stok otomatis diisikan ke form.`
+        );
+      } else {
+        showNotice(
+          'Tidak Ada Barang Cocok',
+          'Tidak ditemukan barang pada surat yang sesuai dengan Daftar Stok Anda.'
+        );
+      }
+    } catch (err) {
+      if (err.message === 'MISSING_GEMINI_KEY' && onRequestGeminiKey) {
+        onRequestGeminiKey(() => handleProcessSuratKapitalan(croppedDataUrl));
+      } else {
+        showNotice('Gagal Membaca Surat', err.message || 'Coba ulangi dengan foto yang lebih jelas.');
+      }
+    } finally {
+      setIsScanningSurat(false);
+    }
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setSubmitError('');
+    const validEntries = rows.filter((r) => r.itemId && Number(r.qty) > 0);
+    if (validEntries.length === 0) {
+      setSubmitError('Isi minimal 1 barang dengan jumlah lebih dari 0.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      await onConfirmStockIn({
+        date,
+        note,
+        entries: validEntries.map((r) => ({
+          itemId: r.itemId,
+          qty: Number(r.qty),
+          unit: r.unit,
+          batchCode: r.batchCode,
+          expiryDate: r.expiryDate,
+        })),
+      });
+
+      setRows([
+        {
+          rowId: `r-${Date.now()}`,
+          itemId: items[0]?.id || '',
+          qty: '',
+          unit: items[0]?.unit || 'pcs',
+          batchCode: 'DO.2026.12.002',
+          expiryDate: getOffsetDateIso(7),
+        },
+      ]);
+    } catch (err) {
+      setSubmitError(err.message || 'Gagal mencatat barang masuk ke Supabase.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const incomingHistory = transactions.filter((t) => t.type === 'MASUK' || t.type === 'REVERSAL');
+  const activeBatches = batches.filter((b) => Number(b.remainingQty) > 0);
+
+  return (
+    <div className="space-y-6 text-xs">
+      <div className="bg-gradient-to-r from-[#231914] to-[#1C1512] text-[#FAF5ED] rounded-2xl p-5 border border-[#382A22] flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm">
+        <div className="space-y-1">
+          <div className="inline-flex items-center gap-1.5 text-[#D9A760] font-extrabold text-[11px] uppercase tracking-wider">
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Otomatisasi Surat Jalan</span>
+          </div>
+          <h3 className="text-sm font-extrabold text-white">
+            Upload & Crop Foto Surat Kapitalan
+          </h3>
+          <p className="text-[11px] text-[#CBBBA8]">
+            Sistem otomatis mencocokkan Kode & Nama Barang yang ada di Daftar Stok lalu langsung mengisi form Barang Masuk di bawah.
+          </p>
+        </div>
+
+        <label className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#C88A3B] hover:bg-[#B57A2E] text-[#1C1512] font-extrabold cursor-pointer shrink-0 shadow-sm">
+          <Camera className="w-4 h-4" />
+          <span>{isScanningSurat ? 'Memindai Surat...' : 'Upload & Crop Foto Surat'}</span>
+          <input
+            type="file"
+            accept="image/*"
+            onChange={handleUploadSurat}
+            disabled={isScanningSurat}
+            className="hidden"
+          />
+        </label>
+      </div>
+
+      <form
+        onSubmit={handleSubmit}
+        className="bg-white rounded-2xl border border-[#E5D7C4] p-5 shadow-2xs space-y-4"
+      >
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pb-3 border-b border-[#F1E8DC]">
+          <div>
+            <label className="block font-bold text-slate-600 mb-1">Tanggal Terima (Rabu)</label>
+            <input
+              type="date"
+              required
+              value={date}
+              onChange={(e) => setDate(e.target.value)}
+              className="w-full px-3 py-2 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-semibold"
+            />
+          </div>
+          <div>
+            <label className="block font-bold text-slate-600 mb-1">
+              Petugas Penerima (Sesuai Akun)
+            </label>
+            <input
+              type="text"
+              readOnly
+              disabled
+              value={staff}
+              className="w-full px-3 py-2 bg-[#F4EFEA] text-slate-700 border border-[#DFD2C0] rounded-xl font-semibold cursor-not-allowed"
+            />
+          </div>
+          <div>
+            <label className="block font-bold text-slate-600 mb-1">Keterangan / No. DO</label>
+            <input
+              type="text"
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              className="w-full px-3 py-2 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-semibold"
+            />
+          </div>
+        </div>
+
+        <div className="space-y-2.5">
+          {rows.map((row) => (
+            <div
+              key={row.rowId}
+              className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 p-3 rounded-xl bg-[#FAF6F0]/70 border border-[#E5D7C4] items-end"
+            >
+              <div className="lg:col-span-4">
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  Kode / Nama Barang
+                </label>
+                <ItemSearchSelect
+                  items={items}
+                  selectedItemId={row.itemId}
+                  onSelectItem={(it) =>
+                    updateRow(row.rowId, { itemId: it.id, unit: it.unit || 'pcs' })
+                  }
+                />
+              </div>
+
+              <div className="lg:col-span-2">
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">Jumlah</label>
+                <input
+                  type="number"
+                  step="any"
+                  min="0"
+                  required
+                  placeholder="0"
+                  value={row.qty}
+                  onChange={(e) => updateRow(row.rowId, { qty: e.target.value })}
+                  className="w-full px-3 py-1.5 bg-white text-slate-900 border border-[#DFD2C0] rounded-lg font-extrabold"
+                />
+              </div>
+
+              <div className="lg:col-span-1">
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">Satuan</label>
+                <input
+                  list={`in-unit-${row.rowId}`}
+                  value={row.unit}
+                  onChange={(e) => updateRow(row.rowId, { unit: e.target.value })}
+                  className="w-full px-2.5 py-1.5 bg-white text-slate-900 border border-[#DFD2C0] rounded-lg font-semibold"
+                />
+                <datalist id={`in-unit-${row.rowId}`}>
+                  {UNIT_OPTIONS.map((u) => (
+                    <option key={u} value={u} />
+                  ))}
+                </datalist>
+              </div>
+
+              <div className="lg:col-span-2">
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  Batch / No. DO
+                </label>
+                <input
+                  type="text"
+                  value={row.batchCode}
+                  onChange={(e) => updateRow(row.rowId, { batchCode: e.target.value })}
+                  className="w-full px-2.5 py-1.5 bg-white text-slate-900 border border-[#DFD2C0] rounded-lg font-mono"
+                />
+              </div>
+
+              <div className="lg:col-span-2">
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  Tanggal Expired
+                </label>
+                <input
+                  type="date"
+                  value={row.expiryDate}
+                  onChange={(e) => updateRow(row.rowId, { expiryDate: e.target.value })}
+                  className="w-full px-2.5 py-1.5 bg-white text-slate-900 border border-[#DFD2C0] rounded-lg font-semibold"
+                />
+              </div>
+
+              <div className="lg:col-span-1 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => removeRow(row.rowId)}
+                  className="p-2 rounded-lg border border-slate-200 bg-white hover:bg-rose-50 text-rose-600"
+                  title="Hapus Baris"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {submitError && (
+          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 flex items-center gap-2 font-semibold">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>{submitError}</span>
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+          <button
+            type="button"
+            onClick={addRow}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#D8CBB8] bg-[#FAF5ED] hover:bg-[#F3E9DB] text-[#1C1512] font-bold"
+          >
+            <Plus className="w-4 h-4 text-[#C88A3B]" />
+            <span>Tambah Baris Barang</span>
+          </button>
+
+          <button
+            type="submit"
+            disabled={submitting}
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-extrabold shadow-2xs"
+          >
+            <Check className="w-4 h-4" />
+            <span>
+              {submitting ? 'Menyimpan ke Database...' : 'Konfirmasi & Simpan Barang Masuk'}
+            </span>
+          </button>
+        </div>
+      </form>
+
+      <div className="bg-white rounded-2xl border border-[#E5D7C4] p-5 shadow-2xs space-y-3">
+        <div className="flex items-center justify-between">
+          <h3 className="text-sm font-extrabold text-[#1C1512]">
+            Batch Tracking Aktif (FEFO / Expired Monitoring)
+          </h3>
+          <span className="text-[11px] font-bold text-[#9A6B2F]">
+            {activeBatches.length} batch aktif
+          </span>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="bg-[#FAF5ED] border-b border-[#E5D7C4] text-[#5C4B3E]">
+                <th className="py-2.5 px-3 font-semibold">Kode Batch / DO</th>
+                <th className="py-2.5 px-3 font-semibold">Nama Barang</th>
+                <th className="py-2.5 px-3 font-semibold">Tgl Masuk</th>
+                <th className="py-2.5 px-3 font-semibold">Tanggal Expired</th>
+                <th className="py-2.5 px-3 font-semibold text-right">Sisa Batch</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {activeBatches.map((b) => {
+                const isNearExp = b.expiryDate && b.expiryDate <= getOffsetDateIso(3);
+                return (
+                  <tr key={b.id} className={isNearExp ? 'bg-rose-50/40' : ''}>
+                    <td className="py-2.5 px-3 font-mono font-bold text-slate-700">
+                      {b.batchCode}
+                    </td>
+                    <td className="py-2.5 px-3 font-bold text-[#1C1512]">{b.itemName}</td>
+                    <td className="py-2.5 px-3 text-slate-600">{formatDateID(b.receivedDate)}</td>
+                    <td className="py-2.5 px-3">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                          isNearExp
+                            ? 'bg-rose-100 text-rose-800'
+                            : 'bg-emerald-50 text-emerald-700'
+                        }`}
+                      >
+                        {formatDateID(b.expiryDate)}
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-extrabold text-[#1C1512]">
+                      {b.remainingQty} {b.unit}
+                    </td>
+                  </tr>
+                );
+              })}
+              {activeBatches.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="py-6 text-center text-slate-400">
+                    Belum ada batch aktif di tabel batch_balances.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div className="bg-white rounded-2xl border border-[#E5D7C4] p-5 shadow-2xs space-y-3">
+        <div className="flex items-center justify-between">
+          <h3 className="text-sm font-extrabold text-[#1C1512]">
+            Riwayat Barang Masuk (Ledger Database)
+          </h3>
+          <span className="text-[11px] text-slate-500">
+            *Koreksi dilakukan via Reversal aman (jejak audit tidak dihapus)
+          </span>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="bg-[#FAF5ED] border-b border-[#E5D7C4] text-[#5C4B3E]">
+                <th className="py-2.5 px-3 font-semibold">Tanggal</th>
+                <th className="py-2.5 px-3 font-semibold">Nama Barang</th>
+                <th className="py-2.5 px-3 font-semibold">Jumlah</th>
+                <th className="py-2.5 px-3 font-semibold">Batch / DO</th>
+                <th className="py-2.5 px-3 font-semibold">Expired</th>
+                <th className="py-2.5 px-3 font-semibold">Petugas</th>
+                <th className="py-2.5 px-3 font-semibold text-right">Koreksi</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {incomingHistory.map((trx) => (
+                <tr key={trx.id} className={trx.isReversed ? 'opacity-55 bg-slate-50' : ''}>
+                  <td className="py-2.5 px-3 text-slate-600">{formatDateID(trx.date)}</td>
+                  <td className="py-2.5 px-3 font-bold text-[#1C1512]">
+                    {trx.itemName}
+                    {trx.isReversed && (
+                      <span className="ml-2 px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 text-[10px]">
+                        Dibatalkan
+                      </span>
+                    )}
+                  </td>
+                  <td
+                    className={`py-2.5 px-3 font-extrabold ${
+                      trx.signedQty >= 0 ? 'text-emerald-700' : 'text-rose-600'
+                    }`}
+                  >
+                    {trx.signedQty > 0 ? `+${trx.signedQty}` : trx.signedQty} {trx.unit}
+                  </td>
+                  <td className="py-2.5 px-3 font-mono text-[11px]">{trx.batchCode || '-'}</td>
+                  <td className="py-2.5 px-3 text-slate-600">{formatDateID(trx.expiryDate)}</td>
+                  <td className="py-2.5 px-3 text-slate-500">{trx.staff}</td>
+                  <td className="py-2.5 px-3 text-right">
+                    {!trx.isReversed && trx.type === 'MASUK' && canApproveAudit ? (
+                      <button
+                        type="button"
+                        onClick={() => setReversingTrx(trx)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-amber-50 text-amber-800 font-bold"
+                        title="Buat Transaksi Pembalik (Reversal)"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>Reversal</span>
+                      </button>
+                    ) : (
+                      <span className="text-[11px] text-slate-400">-</span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+              {incomingHistory.length === 0 && (
+                <tr>
+                  <td colSpan={7} className="py-6 text-center text-slate-400">
+                    Belum ada riwayat barang masuk.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {cropRawImage && (
+        <ImageCropModal
+          imageSrc={cropRawImage}
+          onCancel={() => setCropRawImage(null)}
+          onConfirmCrop={handleProcessSuratKapitalan}
+        />
+      )}
+
+      {reversingTrx && (
+        <ReversalDialog
+          trx={reversingTrx}
+          onCancel={() => setReversingTrx(null)}
+          onConfirm={async (reason) => {
+            await onReverseTransaction(reversingTrx, reason);
+            setReversingTrx(null);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+// ============================================================================
+// 10. HALAMAN PEMAKAIAN SHIFT
+// ============================================================================
+
+function PemakaianShiftPage({
+  items,
+  transactions,
+  currentUser,
+  canApproveAudit,
+  onSubmitUsage,
+  onReverseTransaction,
+  onRequestGeminiKey,
+  showNotice,
+}) {
+  const [date, setDate] = useState(() => getTodayIso());
+  const [shift, setShift] = useState('Sore');
+  const [searchItem, setSearchItem] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('Semua');
+  const staff = `${currentUser.name} (${currentUser.role})`;
+
+  const [cropRawImage, setCropRawImage] = useState(null);
+  const [isScanningUsage, setIsScanningUsage] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+
+  const [usageMap, setUsageMap] = useState(() => {
+    const initial = {};
+    items.forEach((it) => {
+      initial[it.id] = {
+        qty: '',
+        unit: it.unit || 'pcs',
+        note: '',
+      };
+    });
+    return initial;
+  });
+
+  const [validationError, setValidationError] = useState('');
+  const [reversingTrx, setReversingTrx] = useState(null);
+
+  const handleUploadUsageSheet = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => setCropRawImage(reader.result);
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  const handleProcessUsageSheet = async (croppedDataUrl) => {
+    setCropRawImage(null);
+    setIsScanningUsage(true);
+    setValidationError('');
+    try {
+      const catalogListText = items
+        .map((i) => `- Kode: "${i.itemCode}", Nama: "${i.name}", Satuan: "${i.unit}"`)
+        .join('\n');
+
+      const prompt = `Kamu membaca foto lembar formulir "DAILY OUT STOCK KITCHEN - APK SALATIGA".
+Struktur tabel di foto:
+- Kolom 1: ITEM (nama barang tercetak, misalnya: SAUCE BROWN BUTTER, CARAMELIZE ONION, MIX NASGOR, SAUCE BBQ WING, SAUCE KARE, BERAS, dll.)
+- Kolom 2: QTY (satuan barang: pack, kg, btl, 1KG, dll.)
+- Kolom 3: OUT (berisi goresan tulisan tangan tally mark / turus, di mana 1 ikat 4 garis tegak + 1 garis miring melintang = 5, 2 garis tegak = 2, 3 garis tegak = 3, 2 ikat = 10, dst.)
+- Di sebelah kanan luar garis tabel (kolom tulisan tangan "Total") sering tertulis angka total per baris (misalnya: 5, 10, 2, 3, 10, 5).
+
+Instruksi penting:
+1. Periksa SETIAP baris pada tabel yang memiliki goresan tally mark di kolom OUT ATAU angka tulisan tangan Total di kanan baris.
+2. Hitung jumlah goresan tally mark (tallyCount) DAN baca angka tulisan tangan di kolom kanan Total (writtenTotal). Tentukan finalQty yang paling akurat.
+3. Cocokkan nama barang dengan Daftar Stok berikut:
+${catalogListText}`;
+
+      const usageSchema = {
+        type: 'OBJECT',
+        properties: {
+          detectedItems: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                itemCode: { type: 'STRING' },
+                name: { type: 'STRING' },
+                tallyCount: { type: 'NUMBER' },
+                writtenTotal: { type: 'NUMBER' },
+                finalQty: { type: 'NUMBER' },
+                unit: { type: 'STRING' },
+              },
+              required: ['name', 'tallyCount', 'writtenTotal', 'finalQty'],
+            },
+          },
+        },
+        required: ['detectedItems'],
+      };
+
+      const res = await scanImageWithGemini(croppedDataUrl, prompt, usageSchema);
+      const detected = Array.isArray(res?.detectedItems) ? res.detectedItems : [];
+
+      let matchedCount = 0;
+      const unmatchedNames = [];
+      const nextUsageMap = { ...usageMap };
+
+      detected.forEach((det) => {
+        const qtyVal = Number(det.finalQty || det.writtenTotal || det.tallyCount || 0);
+        if (qtyVal <= 0) return;
+
+        const found = findBestMatchingStockItem(items, det.itemCode, det.name);
+
+        if (found) {
+          matchedCount += 1;
+          const tallyInfo = `Tally: ${det.tallyCount ?? qtyVal} | Total: ${
+            det.writtenTotal ?? qtyVal
+          }`;
+
+          nextUsageMap[found.id] = {
+            qty: String(qtyVal),
+            unit: found.unit || det.unit || 'pcs',
+            note: tallyInfo,
+          };
+        } else if (det.name) {
+          unmatchedNames.push(`${det.name} (${qtyVal})`);
+        }
+      });
+
+      setUsageMap(nextUsageMap);
+
+      if (matchedCount > 0) {
+        const extraInfo =
+          unmatchedNames.length > 0
+            ? ` (${unmatchedNames.length} item belum ada di Daftar Stok: ${unmatchedNames.join(', ')})`
+            : '';
+        if (showNotice) {
+          showNotice(
+            'Tally Mark & Total Terbaca',
+            `${matchedCount} barang otomatis terisi ke kolom Pemakaian${extraInfo}. Silakan cek dan koreksi jika perlu.`
+          );
+        }
+      } else {
+        setValidationError(
+          'Tidak ditemukan baris pemakaian yang cocok dengan Daftar Stok pada foto tersebut.'
+        );
+      }
+    } catch (err) {
+      if (err.message === 'MISSING_GEMINI_KEY' && onRequestGeminiKey) {
+        onRequestGeminiKey(() => handleProcessUsageSheet(croppedDataUrl));
+      } else {
+        setValidationError(err.message || 'Gagal membaca foto lembar pemakaian.');
+      }
+    } finally {
+      setIsScanningUsage(false);
+    }
+  };
+
+  useEffect(() => {
+    setUsageMap((prev) => {
+      const next = { ...prev };
+      items.forEach((it) => {
+        if (!next[it.id]) {
+          next[it.id] = { qty: '', unit: it.unit || 'pcs', note: '' };
+        }
+      });
+      return next;
+    });
+  }, [items]);
+
+  const handleRowChange = (itemId, field, value) => {
+    setValidationError('');
+    setUsageMap((prev) => ({
+      ...prev,
+      [itemId]: {
+        ...(prev[itemId] || { qty: '', unit: 'pcs', note: '' }),
+        [field]: value,
+      },
+    }));
+  };
+
+  const visibleItems = items.filter((it) => {
+    const matchText =
+      it.name.toLowerCase().includes(searchItem.toLowerCase()) ||
+      (it.itemCode || '').toLowerCase().includes(searchItem.toLowerCase());
+    const matchCat = categoryFilter === 'Semua' || it.category === categoryFilter;
+    return matchText && matchCat;
+  });
+
+  const filledEntries = items
+    .map((it) => {
+      const entry = usageMap[it.id] || { qty: '', unit: it.unit || 'pcs', note: '' };
+      return {
+        item: it,
+        qty: Number(entry.qty || 0),
+        unit: entry.unit || it.unit || 'pcs',
+        note: entry.note || '',
+      };
+    })
+    .filter((e) => e.qty > 0);
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setValidationError('');
+
+    if (filledEntries.length === 0) {
+      setValidationError(
+        'Isi minimal 1 jumlah pemakaian (> 0) pada daftar barang di bawah sebelum konfirmasi.'
+      );
+      return;
+    }
+
+    for (const ent of filledEntries) {
+      if (ent.qty > Number(ent.item.stock || 0)) {
+        setValidationError(
+          `Jumlah pemakaian "${ent.item.name}" (${ent.qty} ${ent.unit}) melebihi stok tersedia (${ent.item.stock} ${ent.item.unit}).`
+        );
+        return;
+      }
+    }
+
+    setSubmitting(true);
+    try {
+      await onSubmitUsage({
+        date,
+        shift,
+        entries: filledEntries.map((ent) => ({
+          itemId: ent.item.id,
+          qty: ent.qty,
+          unit: ent.unit,
+          note: ent.note,
+        })),
+      });
+
+      const reset = {};
+      items.forEach((it) => {
+        reset[it.id] = { qty: '', unit: it.unit || 'pcs', note: '' };
+      });
+      setUsageMap(reset);
+    } catch (err) {
+      setValidationError(err.message || 'Gagal mencatat pemakaian shift ke Supabase.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const usageHistory = transactions.filter((t) => t.type === 'PEMAKAIAN');
+
+  return (
+    <div className="space-y-6">
+      <div className="bg-gradient-to-r from-[#231914] to-[#1C1512] text-[#FAF5ED] rounded-2xl p-5 border border-[#382A22] flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm text-xs">
+        <div className="space-y-1">
+          <div className="inline-flex items-center gap-1.5 text-[#D9A760] font-extrabold text-[11px] uppercase tracking-wider">
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Scan Lembar Daily Out Stock</span>
+          </div>
+          <h3 className="text-sm font-extrabold text-white">
+            Upload & Crop Foto Pemakaian (Tally Mark / Angka Total)
+          </h3>
+          <p className="text-[11px] text-[#CBBBA8]">
+            Sistem otomatis menghitung goresan turus (tally mark) dan angka Total di kertas lalu mengisikannya ke kolom Pemakaian agar siap dikoreksi.
+          </p>
+        </div>
+
+        <label className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#C88A3B] hover:bg-[#B57A2E] text-[#1C1512] font-extrabold cursor-pointer shrink-0 shadow-sm">
+          <Camera className="w-4 h-4" />
+          <span>{isScanningUsage ? 'Membaca Tally Mark...' : 'Scan Foto Pemakaian'}</span>
+          <input
+            type="file"
+            accept="image/*"
+            onChange={handleUploadUsageSheet}
+            disabled={isScanningUsage}
+            className="hidden"
+          />
+        </label>
+      </div>
+
+      <form
+        onSubmit={handleSubmit}
+        className="bg-white rounded-2xl border border-[#E5D7C4] p-5 shadow-sm space-y-4 text-xs"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900">
+              Laporan Pemakaian Bahan Akhir Shift
+            </h3>
+            <p className="text-[11px] text-slate-500">
+              Seluruh daftar stok barang sudah ditampilkan otomatis. Cukup isi angka{' '}
+              <strong>Pemakaian</strong> pada bahan yang terpakai saja.
+            </p>
+          </div>
+          <span className="px-3 py-1 rounded-full bg-[#FAF5ED] border border-[#E5D7C4] text-[#9A6B2F] font-bold self-start sm:self-auto">
+            {filledEntries.length} barang diisi
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label className="block font-semibold text-slate-600 mb-1">Tanggal</label>
+            <input
+              type="date"
+              required
+              value={date}
+              onChange={(e) => setDate(e.target.value)}
+              className="w-full px-3 py-2 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-semibold focus:outline-none focus:ring-2 focus:ring-[#C88A3B]"
+            />
+          </div>
+          <div>
+            <label className="block font-semibold text-slate-600 mb-1">Shift</label>
+            <select
+              value={shift}
+              onChange={(e) => setShift(e.target.value)}
+              className="w-full px-3 py-2 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-bold focus:outline-none focus:ring-2 focus:ring-[#C88A3B]"
+            >
+              <option value="Pagi">Shift Pagi</option>
+              <option value="Sore">Shift Sore</option>
+              <option value="Malam">Shift Malam</option>
+            </select>
+          </div>
+          <div>
+            <label className="block font-semibold text-slate-600 mb-1">
+              Petugas Shift (Sesuai Akun)
+            </label>
+            <input
+              type="text"
+              readOnly
+              disabled
+              value={staff}
+              className="w-full px-3 py-2 bg-[#F4EFEA] text-slate-700 border border-[#DFD2C0] rounded-xl font-semibold cursor-not-allowed"
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
+          <div className="relative flex-1 max-w-xs">
+            <Search className="w-3.5 h-3.5 text-[#9E8870] absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchItem}
+              onChange={(e) => setSearchItem(e.target.value)}
+              placeholder="Cari kode atau nama barang..."
+              className="w-full pl-8 pr-3 py-1.5 bg-white text-slate-900 border border-[#DFD2C0] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#C88A3B]"
+            />
+          </div>
+          <div className="flex items-center gap-1.5">
+            {['Semua', 'Basah', 'Kering'].map((cat) => (
+              <button
+                key={cat}
+                type="button"
+                onClick={() => setCategoryFilter(cat)}
+                className={`px-3 py-1 rounded-lg font-semibold border transition-colors ${
+                  categoryFilter === cat
+                    ? 'bg-[#1C1512] text-[#FAF5ED] border-[#1C1512]'
+                    : 'bg-[#FAF5ED] text-[#5C4B3E] border-[#E5D7C4] hover:bg-[#F3E9DB]'
+                }`}
+              >
+                {cat}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="overflow-x-auto border border-[#E5D7C4] rounded-xl">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="bg-gradient-to-r from-[#F9F3EA] to-[#F3E9DB] border-b border-[#E5D7C4] text-[#4A3B31]">
+                <th className="py-2.5 px-3 font-semibold">Kode Barang</th>
+                <th className="py-2.5 px-3 font-semibold">Nama Barang</th>
+                <th className="py-2.5 px-3 font-semibold text-right">Stok Tersedia</th>
+                <th className="py-2.5 px-3 font-semibold w-28">Pemakaian</th>
+                <th className="py-2.5 px-3 font-semibold w-28">Satuan</th>
+                <th className="py-2.5 px-3 font-semibold min-w-[200px]">
+                  Catatan Shift (Opsional)
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {visibleItems.map((it) => {
+                const entry = usageMap[it.id] || {
+                  qty: '',
+                  unit: it.unit || 'pcs',
+                  note: '',
+                };
+                const numQty = Number(entry.qty || 0);
+                const isOver = numQty > Number(it.stock || 0);
+                const isFilled = numQty > 0;
+
+                return (
+                  <tr
+                    key={it.id}
+                    className={
+                      isOver
+                        ? 'bg-rose-50/60'
+                        : isFilled
+                        ? 'bg-emerald-50/40'
+                        : 'hover:bg-[#FAF6F0]/60'
+                    }
+                  >
+                    <td className="py-2 px-3 font-mono text-[11px] text-slate-500">
+                      {it.itemCode}
+                    </td>
+                    <td className="py-2 px-3">
+                      <span className="font-bold text-[#1C1512]">{it.name}</span>
+                      <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-[#F5EFE6] text-[#7A6858]">
+                        {it.category}
+                      </span>
+                    </td>
+                    <td className="py-2 px-3 text-right font-semibold text-slate-600">
+                      {it.stock} {it.unit}
+                    </td>
+                    <td className="py-2 px-3">
+                      <input
+                        type="number"
+                        step="any"
+                        min="0"
+                        placeholder="0"
+                        value={entry.qty}
+                        onChange={(e) => handleRowChange(it.id, 'qty', e.target.value)}
+                        className={`w-full px-2.5 py-1.5 bg-white text-slate-900 border rounded-lg font-extrabold focus:outline-none focus:ring-2 ${
+                          isOver
+                            ? 'border-rose-400 focus:ring-rose-500 text-rose-700'
+                            : isFilled
+                            ? 'border-emerald-400 focus:ring-emerald-500'
+                            : 'border-[#DFD2C0] focus:ring-[#C88A3B]'
+                        }`}
+                      />
+                    </td>
+                    <td className="py-2 px-3">
+                      <input
+                        list={`shift-unit-${it.id}`}
+                        value={entry.unit}
+                        onChange={(e) => handleRowChange(it.id, 'unit', e.target.value)}
+                        className="w-full px-2.5 py-1.5 bg-[#FAF6F0] text-slate-900 border border-[#DFD2C0] rounded-lg font-semibold focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#C88A3B]"
+                      />
+                      <datalist id={`shift-unit-${it.id}`}>
+                        {UNIT_OPTIONS.map((u) => (
+                          <option key={u} value={u} />
+                        ))}
+                      </datalist>
+                    </td>
+                    <td className="py-2 px-3">
+                      <input
+                        type="text"
+                        placeholder="Catatan shift jika ada..."
+                        value={entry.note}
+                        onChange={(e) => handleRowChange(it.id, 'note', e.target.value)}
+                        className="w-full px-2.5 py-1.5 bg-white text-slate-900 border border-[#DFD2C0] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#C88A3B]"
+                      />
+                    </td>
+                  </tr>
+                );
+              })}
+              {visibleItems.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="py-6 text-center text-slate-400">
+                    Barang tidak ditemukan di daftar stok.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {validationError && (
+          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 flex items-center gap-2 font-medium">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>{validationError}</span>
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <button
+            type="button"
+            onClick={() => {
+              const reset = {};
+              items.forEach((it) => {
+                reset[it.id] = { qty: '', unit: it.unit || 'pcs', note: '' };
+              });
+              setUsageMap(reset);
+              setValidationError('');
+            }}
+            className="px-3.5 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 font-semibold text-slate-600"
+          >
+            Reset Input
+          </button>
+
+          <button
+            type="submit"
+            disabled={submitting}
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold shadow-xs transition-colors"
+          >
+            <Check className="w-4 h-4" />
+            <span>
+              {submitting
+                ? 'Menyimpan Pemakaian...'
+                : `Konfirmasi Pemakaian Shift (${filledEntries.length} Barang)`}
+            </span>
+          </button>
+        </div>
+      </form>
+
+      <div className="bg-white rounded-2xl border border-[#E5D7C4] p-5 shadow-sm space-y-3 text-xs">
+        <h3 className="text-sm font-bold text-slate-900">Riwayat Pemakaian Bahan Shift</h3>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="bg-[#FAF5ED] border-b border-[#E5D7C4] text-[#5C4B3E]">
+                <th className="py-2.5 px-3 font-semibold">Tanggal</th>
+                <th className="py-2.5 px-3 font-semibold">Shift</th>
+                <th className="py-2.5 px-3 font-semibold">Nama Barang</th>
+                <th className="py-2.5 px-3 font-semibold">Pemakaian</th>
+                <th className="py-2.5 px-3 font-semibold">Petugas</th>
+                <th className="py-2.5 px-3 font-semibold">Catatan Shift</th>
+                <th className="py-2.5 px-3 font-semibold text-right">Koreksi</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {usageHistory.map((trx) => (
+                <tr key={trx.id} className={trx.isReversed ? 'opacity-55 bg-slate-50' : ''}>
+                  <td className="py-2.5 px-3 text-slate-600">{formatDateID(trx.date)}</td>
+                  <td className="py-2.5 px-3 font-semibold text-slate-700">{trx.shift || '-'}</td>
+                  <td className="py-2.5 px-3 font-bold text-slate-900">
+                    {trx.itemName}
+                    {trx.isReversed && (
+                      <span className="ml-2 px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 text-[10px]">
+                        Dibatalkan
+                      </span>
+                    )}
+                  </td>
+                  <td className="py-2.5 px-3 font-bold text-rose-600">
+                    -{trx.qty} {trx.unit}
+                  </td>
+                  <td className="py-2.5 px-3 text-slate-600">{trx.staff}</td>
+                  <td className="py-2.5 px-3 text-slate-500">{trx.note || '-'}</td>
+                  <td className="py-2.5 px-3 text-right">
+                    {!trx.isReversed && canApproveAudit ? (
+                      <button
+                        type="button"
+                        onClick={() => setReversingTrx(trx)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-amber-50 text-amber-800 font-bold"
+                        title="Buat Transaksi Pembalik (Reversal)"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>Reversal</span>
+                      </button>
+                    ) : (
+                      <span className="text-[11px] text-slate-400">-</span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+              {usageHistory.length === 0 && (
+                <tr>
+                  <td colSpan={7} className="py-6 text-center text-slate-400">
+                    Belum ada riwayat pemakaian shift.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {reversingTrx && (
+        <ReversalDialog
+          trx={reversingTrx}
+          onCancel={() => setReversingTrx(null)}
+          onConfirm={async (reason) => {
+            await onReverseTransaction(reversingTrx, reason);
+            setReversingTrx(null);
+          }}
+        />
+      )}
+
+      {cropRawImage && (
+        <ImageCropModal
+          imageSrc={cropRawImage}
+          onCancel={() => setCropRawImage(null)}
+          onConfirmCrop={handleProcessUsageSheet}
+        />
+      )}
+    </div>
+  );
+}
+
+// ============================================================================
+// 11. HALAMAN EVALUASI STOK MINGGUAN
+// ============================================================================
+
+function EvaluasiMingguanPage({
+  items,
+  transactions,
+  weeklyEvaluations,
+  canApproveAudit,
+  currentUser,
+  onSaveWeeklyEvaluation,
+  showNotice,
+}) {
+  const [startDate, setStartDate] = useState(() => getOffsetDateIso(-7));
+  const [evalDate, setEvalDate] = useState(() => getTodayIso());
+  const [physicalInputs, setPhysicalInputs] = useState(() => {
+    const init = {};
+    items.forEach((it) => {
+      init[it.id] = String(it.stock);
+    });
+    return init;
+  });
+  const [reasons, setReasons] = useState({});
+  const [applyAdjustmentChecked, setApplyAdjustmentChecked] = useState(false);
+  const [showConfirmModal, setShowConfirmModal] = useState(false);
+  const [savingEval, setSavingEval] = useState(false);
+  const [evalError, setEvalError] = useState('');
+  const [excelPreviewPayload, setExcelPreviewPayload] = useState(null);
+
+  useEffect(() => {
+    setPhysicalInputs((prev) => {
+      const next = { ...prev };
+      items.forEach((it) => {
+        if (next[it.id] === undefined) {
+          next[it.id] = String(it.stock);
+        }
+      });
+      return next;
+    });
+  }, [items]);
+
+  const dateList = getDateRangeList(startDate, evalDate);
+  const firstDateSlash = formatDateSlash(dateList[0]);
+  const lastDateSlash = formatDateSlash(dateList[dateList.length - 1]);
+
+  const evalRows = items.map((it) => {
+    const dailyLedger = buildDailyLedgerForItem(it, transactions, dateList);
+    const totalIn = dailyLedger.reduce((s, d) => s + d.inQty, 0);
+    const totalOut = dailyLedger.reduce((s, d) => s + d.outQty, 0);
+    const systemStock = Number(it.stock || 0);
+    const rawVal = physicalInputs[it.id];
+    const physicalStock =
+      rawVal !== undefined && rawVal !== '' ? Number(rawVal) : systemStock;
+    const diff = Number((physicalStock - systemStock).toFixed(2));
+    return {
+      item: it,
+      dailyLedger,
+      totalIn,
+      totalOut,
+      systemStock,
+      physicalStock,
+      diff,
+      reason: reasons[it.id] || '',
+    };
+  });
+
+  const rowsWithDiff = evalRows.filter((r) => r.diff !== 0);
+
+  const buildWeeklyExcelPayload = () => ({
+    filename: `Evaluasi_Mingguan_APK_Salatiga_${evalDate}.xls`,
+    headerTitle: 'APK SALATIGA',
+    rightGroupTitle: `EVALUASI (${lastDateSlash})`,
+    rightColumns: ['STOK FISIK', 'SELISIH', 'KETERANGAN'],
+    dateList,
+    rows: evalRows.map((r) => ({
+      itemName: r.item.name,
+      unit: r.item.unit,
+      dailyLedger: r.dailyLedger,
+      rightCells: [
+        { value: r.physicalStock, bold: true },
+        { value: r.diff > 0 ? `+${r.diff}` : r.diff, bold: true },
+        { value: r.reason || (r.diff === 0 ? 'Sesuai' : '-'), align: 'left' },
+      ],
+    })),
+  });
+
+  return (
+    <div className="space-y-6 text-xs">
+      {!canApproveAudit && (
+        <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 flex items-center gap-2.5">
+          <Lock className="w-4 h-4 text-amber-600 shrink-0" />
+          <span>
+            Anda login sebagai <strong>{currentUser.role}</strong>. Halaman ini dalam{' '}
+            <strong>Mode Lihat Saja</strong>. Evaluasi & penyesuaian stok hanya dapat dikonfirmasi oleh{' '}
+            <strong>Admin</strong> atau <strong>Head Kitchen</strong>.
+          </span>
+        </div>
+      )}
+
+      <div className="bg-white rounded-2xl border border-[#E5D7C4] p-5 shadow-2xs space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-[#F1E8DC] pb-4">
+          <div>
+            <h3 className="text-sm font-extrabold text-[#1C1512]">
+              Evaluasi Mingguan — Pencocokan Stok Sistem vs Fisik
+            </h3>
+            <p className="text-[11px] text-[#6E5D4F]">
+              Rekam hasil hitungan fisik mingguan ke database <code>weekly_evaluations</code> dan opsional sesuaikan stok sistem.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1.5 bg-[#FAF5ED] border border-[#E5D7C4] px-2.5 py-1.5 rounded-xl">
+              <span className="text-slate-500 font-semibold">Dari:</span>
+              <input
+                type="date"
+                value={startDate}
+                onChange={(e) => setStartDate(e.target.value)}
+                className="bg-transparent text-slate-900 font-bold focus:outline-none"
+              />
+            </div>
+            <div className="flex items-center gap-1.5 bg-[#FAF5ED] border border-[#E5D7C4] px-2.5 py-1.5 rounded-xl">
+              <span className="text-slate-500 font-semibold">Evaluasi:</span>
+              <input
+                type="date"
+                value={evalDate}
+                onChange={(e) => setEvalDate(e.target.value)}
+                className="bg-transparent text-slate-900 font-bold focus:outline-none"
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setExcelPreviewPayload(buildWeeklyExcelPayload())}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#D8CBB8] bg-[#FAF5ED] hover:bg-[#F3E9DB] text-[#1C1512] font-bold"
+            >
+              <Eye className="w-3.5 h-3.5 text-[#C88A3B]" />
+              <span>Preview Excel</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                downloadApkSalatigaExcel(buildWeeklyExcelPayload());
+                showNotice('Excel Diunduh', 'Laporan Evaluasi Mingguan APK Salatiga berhasil diunduh.');
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <span>Unduh Excel</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto border border-[#E5D7C4] rounded-xl">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="bg-gradient-to-r from-[#F9F3EA] to-[#F3E9DB] border-b border-[#E5D7C4] text-[#4A3B31]">
+                <th className="py-2.5 px-3 font-semibold">Kode / Nama Barang</th>
+                <th className="py-2.5 px-3 font-semibold text-center">In (Tgl)</th>
+                <th className="py-2.5 px-3 font-semibold text-center">Out (Tgl)</th>
+                <th className="py-2.5 px-3 font-semibold text-center">End Sistem (Tgl)</th>
+                <th className="py-2.5 px-3 font-semibold w-28">Stok Fisik</th>
+                <th className="py-2.5 px-3 font-semibold text-center">Selisih</th>
+                <th className="py-2.5 px-3 font-semibold">Keterangan / Alasan</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {evalRows.map((r) => (
+                <tr
+                  key={r.item.id}
+                  className={r.diff !== 0 ? 'bg-amber-50/50' : 'hover:bg-[#FAF6F0]/60'}
+                >
+                  <td className="py-2.5 px-3">
+                    <p className="font-bold text-[#1C1512]">{r.item.name}</p>
+                    <p className="text-[10px] font-mono text-slate-400">
+                      {r.item.itemCode} • {r.item.unit}
+                    </p>
+                  </td>
+                  <td className="py-2.5 px-3 text-center">
+                    <span className="font-bold text-emerald-700">+{r.totalIn}</span>
+                    <span className="block text-[10px] text-slate-400">
+                      ({firstDateSlash}-{lastDateSlash})
+                    </span>
+                  </td>
+                  <td className="py-2.5 px-3 text-center">
+                    <span className="font-bold text-rose-600">-{r.totalOut}</span>
+                    <span className="block text-[10px] text-slate-400">
+                      ({firstDateSlash}-{lastDateSlash})
+                    </span>
+                  </td>
+                  <td className="py-2.5 px-3 text-center">
+                    <span className="font-extrabold text-[#1C1512]">
+                      {r.systemStock} {r.item.unit}
+                    </span>
+                    <span className="block text-[10px] text-slate-400">({lastDateSlash})</span>
+                  </td>
+                  <td className="py-2.5 px-3">
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      disabled={!canApproveAudit}
+                      value={physicalInputs[r.item.id] ?? r.systemStock}
+                      onChange={(e) =>
+                        setPhysicalInputs((prev) => ({
+                          ...prev,
+                          [r.item.id]: e.target.value,
+                        }))
+                      }
+                      className="w-full px-2.5 py-1.5 bg-white text-slate-900 border border-[#DFD2C0] rounded-lg font-extrabold disabled:bg-slate-100"
+                    />
+                  </td>
+                  <td className="py-2.5 px-3 text-center font-extrabold">
+                    {r.diff === 0 ? (
+                      <span className="text-emerald-700">0</span>
+                    ) : r.diff < 0 ? (
+                      <span className="text-rose-600">{r.diff}</span>
+                    ) : (
+                      <span className="text-amber-700">+{r.diff}</span>
+                    )}
+                  </td>
+                  <td className="py-2.5 px-3">
+                    <input
+                      type="text"
+                      disabled={!canApproveAudit}
+                      value={r.reason}
+                      onChange={(e) =>
+                        setReasons((prev) => ({ ...prev, [r.item.id]: e.target.value }))
+                      }
+                      placeholder={r.diff !== 0 ? 'Wajib isi alasan selisih...' : 'Sesuai'}
+                      className="w-full px-2.5 py-1.5 bg-white text-slate-900 border border-[#DFD2C0] rounded-lg disabled:bg-slate-100"
+                    />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        {evalError && (
+          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 flex items-center gap-2 font-semibold">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>{evalError}</span>
+          </div>
+        )}
+
+        {canApproveAudit && (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2">
+            <label className="inline-flex items-center gap-2 font-bold text-[#4A3B31] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={applyAdjustmentChecked}
+                onChange={(e) => setApplyAdjustmentChecked(e.target.checked)}
+                className="w-4 h-4 rounded border-slate-300"
+              />
+              <span>
+                Juga sesuaikan stok sistem mengikuti Stok Fisik ({rowsWithDiff.length} item berselisih)
+              </span>
+            </label>
+
+            <button
+              type="button"
+              disabled={savingEval}
+              onClick={() => {
+                setEvalError('');
+                setShowConfirmModal(true);
+              }}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#1C1512] hover:bg-[#2F231E] disabled:opacity-50 text-[#FAF5ED] font-extrabold shadow-2xs"
+            >
+              <Check className="w-4 h-4 text-[#D9A760]" />
+              <span>
+                {savingEval
+                  ? 'Menyimpan Evaluasi...'
+                  : 'Simpan Laporan Evaluasi Mingguan'}
+              </span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      {weeklyEvaluations.length > 0 && (
+        <div className="bg-white rounded-2xl border border-[#E5D7C4] p-5 shadow-2xs space-y-3">
+          <h3 className="text-sm font-extrabold text-[#1C1512]">
+            Riwayat Evaluasi Mingguan Tersimpan (weekly_evaluations)
+          </h3>
+          <div className="overflow-x-auto max-h-64 border border-[#E5D7C4] rounded-xl">
+            <table className="w-full text-left border-collapse">
+              <thead className="bg-[#FAF5ED] border-b border-[#E5D7C4] text-[#5C4B3E]">
+                <tr>
+                  <th className="py-2 px-3 font-semibold">Tgl Evaluasi</th>
+                  <th className="py-2 px-3 font-semibold">Sistem</th>
+                  <th className="py-2 px-3 font-semibold">Fisik</th>
+                  <th className="py-2 px-3 font-semibold">Selisih</th>
+                  <th className="py-2 px-3 font-semibold">Keterangan</th>
+                  <th className="py-2 px-3 font-semibold">Petugas</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {weeklyEvaluations.slice(0, 25).map((ev) => (
+                  <tr key={ev.id}>
+                    <td className="py-2 px-3 text-slate-600">{formatDateID(ev.evaluation_date)}</td>
+                    <td className="py-2 px-3 font-semibold">{ev.system_stock}</td>
+                    <td className="py-2 px-3 font-bold">{ev.physical_stock}</td>
+                    <td
+                      className={`py-2 px-3 font-extrabold ${
+                        Number(ev.variance) === 0
+                          ? 'text-emerald-700'
+                          : Number(ev.variance) < 0
+                          ? 'text-rose-600'
+                          : 'text-amber-700'
+                      }`}
+                    >
+                      {Number(ev.variance) > 0 ? `+${ev.variance}` : ev.variance}
+                    </td>
+                    <td className="py-2 px-3 text-slate-600">{ev.reason || '-'}</td>
+                    <td className="py-2 px-3 text-slate-500">{ev.evaluated_by_name || '-'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {showConfirmModal && (
+        <ConfirmDialog
+          title="Simpan Laporan Evaluasi Mingguan?"
+          message={
+            applyAdjustmentChecked && rowsWithDiff.length > 0
+              ? `Evaluasi akan dicatat ke database DAN ${rowsWithDiff.length} barang yang berselisih akan disesuaikan otomatis mengikuti Stok Fisik melalui RPC record_stock_adjustment. Lanjutkan?`
+              : 'Hasil hitung fisik evaluasi mingguan akan disimpan ke tabel weekly_evaluations tanpa mengubah stok sistem. Lanjutkan?'
+          }
+          confirmText="Ya, Simpan Evaluasi"
+          onCancel={() => setShowConfirmModal(false)}
+          onConfirm={async () => {
+            setShowConfirmModal(false);
+            setSavingEval(true);
+            try {
+              await onSaveWeeklyEvaluation({
+                startDate,
+                evalDate,
+                rows: evalRows,
+                applyStockAdjustment: applyAdjustmentChecked,
+              });
+            } catch (err) {
+              setEvalError(err.message || 'Gagal menyimpan evaluasi mingguan.');
+            } finally {
+              setSavingEval(false);
+            }
+          }}
+        />
+      )}
+
+      {excelPreviewPayload && (
+        <ExcelPreviewModal
+          payload={excelPreviewPayload}
+          onClose={() => setExcelPreviewPayload(null)}
+          onDownload={() => {
+            downloadApkSalatigaExcel(excelPreviewPayload);
+            setExcelPreviewPayload(null);
+            showNotice('Excel Diunduh', 'File Excel Evaluasi Mingguan berhasil diunduh.');
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+// ============================================================================
+// 12. HALAMAN STOCK OPNAME BULANAN
+// ============================================================================
+
+function StockOpnamePage({
+  items,
+  transactions,
+  soHistory,
+  canApproveAudit,
+  currentUser,
+  onFinalizeSO,
+  showNotice,
+}) {
+  const [startDate, setStartDate] = useState(() => getStartOfMonthIso());
+  const [soDate, setSoDate] = useState(() => getTodayIso());
+  const [physicalInputs, setPhysicalInputs] = useState(() => {
+    const init = {};
+    items.forEach((it) => {
+      init[it.id] = String(it.stock);
+    });
+    return init;
+  });
+  const [adjustToSystem, setAdjustToSystem] = useState(true);
+  const [showConfirmModal, setShowConfirmModal] = useState(false);
+  const [finalizing, setFinalizing] = useState(false);
+  const [soError, setSoError] = useState('');
+  const [selectedArchive, setSelectedArchive] = useState(null);
+  const [excelPreviewPayload, setExcelPreviewPayload] = useState(null);
+
+  useEffect(() => {
+    setPhysicalInputs((prev) => {
+      const next = { ...prev };
+      items.forEach((it) => {
+        if (next[it.id] === undefined) {
+          next[it.id] = String(it.stock);
+        }
+      });
+      return next;
+    });
+  }, [items]);
+
+  const dateList = getDateRangeList(startDate, soDate);
+  const firstDateSlash = formatDateSlash(dateList[0]);
+  const lastDateSlash = formatDateSlash(dateList[dateList.length - 1]);
+  const periodLabel = formatMonthYearID(soDate);
+
+  const soRows = items.map((it) => {
+    const dailyLedger = buildDailyLedgerForItem(it, transactions, dateList);
+    const totalIn = dailyLedger.reduce((s, d) => s + d.inQty, 0);
+    const totalOut = dailyLedger.reduce((s, d) => s + d.outQty, 0);
+    const systemStock = Number(it.stock || 0);
+    const rawVal = physicalInputs[it.id];
+    const physicalStock =
+      rawVal !== undefined && rawVal !== '' ? Number(rawVal) : systemStock;
+    const diff = Number((physicalStock - systemStock).toFixed(2));
+    return {
+      item: it,
+      dailyLedger,
+      totalIn,
+      totalOut,
+      systemStock,
+      physicalStock,
+      diff,
+      status: diff === 0 ? 'Sesuai' : diff < 0 ? 'Kurang' : 'Lebih',
+    };
+  });
+
+  const buildSOExcelPayload = () => ({
+    filename: `Stock_Opname_APK_Salatiga_${soDate}.xls`,
+    headerTitle: 'APK SALATIGA',
+    rightGroupTitle: `SO (${lastDateSlash})`,
+    rightColumns: ['STOK FISIK', 'SELISIH', 'STATUS'],
+    dateList,
+    rows: soRows.map((r) => ({
+      itemName: r.item.name,
+      unit: r.item.unit,
+      dailyLedger: r.dailyLedger,
+      rightCells: [
+        { value: r.physicalStock, bold: true },
+        { value: r.diff > 0 ? `+${r.diff}` : r.diff, bold: true },
+        { value: r.status },
+      ],
+    })),
+  });
+
+  return (
+    <div className="space-y-6 text-xs">
+      {!canApproveAudit && (
+        <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 flex items-center gap-2.5">
+          <Lock className="w-4 h-4 text-amber-600 shrink-0" />
+          <span>
+            Anda login sebagai <strong>{currentUser.role}</strong>. Halaman ini dalam{' '}
+            <strong>Mode Lihat Saja</strong>. Laporan Stock Opname hanya dapat dikunci oleh{' '}
+            <strong>Admin</strong> atau <strong>Head Kitchen</strong>.
+          </span>
+        </div>
+      )}
+
+      <div className="bg-white rounded-2xl border border-[#E5D7C4] p-5 shadow-2xs space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-[#F1E8DC] pb-4">
+          <div>
+            <h3 className="text-sm font-extrabold text-[#1C1512]">
+              Stock Opname Bulanan — Periode {periodLabel}
+            </h3>
+            <p className="text-[11px] text-[#6E5D4F]">
+              Masukkan hasil hitung fisik seluruh bahan Basah & Kering untuk dikunci permanen ke database.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1.5 bg-[#FAF5ED] border border-[#E5D7C4] px-2.5 py-1.5 rounded-xl">
+              <span className="text-slate-500 font-semibold">Mulai:</span>
+              <input
+                type="date"
+                value={startDate}
+                onChange={(e) => setStartDate(e.target.value)}
+                className="bg-transparent text-slate-900 font-bold focus:outline-none"
+              />
+            </div>
+            <div className="flex items-center gap-1.5 bg-[#FAF5ED] border border-[#E5D7C4] px-2.5 py-1.5 rounded-xl">
+              <span className="text-slate-500 font-semibold">Tanggal SO:</span>
+              <input
+                type="date"
+                value={soDate}
+                onChange={(e) => setSoDate(e.target.value)}
+                className="bg-transparent text-slate-900 font-bold focus:outline-none"
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setExcelPreviewPayload(buildSOExcelPayload())}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#D8CBB8] bg-[#FAF5ED] hover:bg-[#F3E9DB] text-[#1C1512] font-bold"
+            >
+              <Eye className="w-3.5 h-3.5 text-[#C88A3B]" />
+              <span>Preview Excel</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                downloadApkSalatigaExcel(buildSOExcelPayload());
+                showNotice('Excel Diunduh', 'Laporan Stock Opname APK Salatiga berhasil diunduh.');
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <span>Unduh Excel</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto border border-[#E5D7C4] rounded-xl">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="bg-gradient-to-r from-[#F9F3EA] to-[#F3E9DB] border-b border-[#E5D7C4] text-[#4A3B31]">
+                <th className="py-2.5 px-3 font-semibold">Kode / Nama Barang</th>
+                <th className="py-2.5 px-3 font-semibold text-center">In (Tgl)</th>
+                <th className="py-2.5 px-3 font-semibold text-center">Out (Tgl)</th>
+                <th className="py-2.5 px-3 font-semibold text-center">End Sistem (Tgl)</th>
+                <th className="py-2.5 px-3 font-semibold w-28">Stok Fisik</th>
+                <th className="py-2.5 px-3 font-semibold text-center">Selisih</th>
+                <th className="py-2.5 px-3 font-semibold text-center">Status</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {soRows.map((r) => (
+                <tr
+                  key={r.item.id}
+                  className={r.diff !== 0 ? 'bg-amber-50/50' : 'hover:bg-[#FAF6F0]/60'}
+                >
+                  <td className="py-2.5 px-3">
+                    <p className="font-bold text-[#1C1512]">{r.item.name}</p>
+                    <p className="text-[10px] font-mono text-slate-400">
+                      {r.item.itemCode} • {r.item.unit}
+                    </p>
+                  </td>
+                  <td className="py-2.5 px-3 text-center">
+                    <span className="font-bold text-emerald-700">+{r.totalIn}</span>
+                    <span className="block text-[10px] text-slate-400">
+                      ({firstDateSlash}-{lastDateSlash})
+                    </span>
+                  </td>
+                  <td className="py-2.5 px-3 text-center">
+                    <span className="font-bold text-rose-600">-{r.totalOut}</span>
+                    <span className="block text-[10px] text-slate-400">
+                      ({firstDateSlash}-{lastDateSlash})
+                    </span>
+                  </td>
+                  <td className="py-2.5 px-3 text-center">
+                    <span className="font-extrabold text-[#1C1512]">
+                      {r.systemStock} {r.item.unit}
+                    </span>
+                    <span className="block text-[10px] text-slate-400">({lastDateSlash})</span>
+                  </td>
+                  <td className="py-2.5 px-3">
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      disabled={!canApproveAudit}
+                      value={physicalInputs[r.item.id] ?? r.systemStock}
+                      onChange={(e) =>
+                        setPhysicalInputs((prev) => ({
+                          ...prev,
+                          [r.item.id]: e.target.value,
+                        }))
+                      }
+                      className="w-full px-2.5 py-1.5 bg-white text-slate-900 border border-[#DFD2C0] rounded-lg font-extrabold disabled:bg-slate-100"
+                    />
+                  </td>
+                  <td className="py-2.5 px-3 text-center font-extrabold">
+                    {r.diff === 0 ? (
+                      <span className="text-emerald-700">0</span>
+                    ) : r.diff < 0 ? (
+                      <span className="text-rose-600">{r.diff}</span>
+                    ) : (
+                      <span className="text-amber-700">+{r.diff}</span>
+                    )}
+                  </td>
+                  <td className="py-2.5 px-3 text-center">
+                    <span
+                      className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+                        r.diff === 0
+                          ? 'bg-emerald-50 text-emerald-700'
+                          : r.diff < 0
+                          ? 'bg-rose-50 text-rose-700'
+                          : 'bg-amber-50 text-amber-800'
+                      }`}
+                    >
+                      {r.status}
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        {soError && (
+          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 flex items-center gap-2 font-semibold">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>{soError}</span>
+          </div>
+        )}
+
+        {canApproveAudit && (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2">
+            <label className="inline-flex items-center gap-2 font-bold text-[#4A3B31] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={adjustToSystem}
+                onChange={(e) => setAdjustToSystem(e.target.checked)}
+                className="w-4 h-4 rounded border-slate-300"
+              />
+              <span>Sesuaikan stok sistem mengikuti hasil Stok Fisik SO saat dikunci</span>
+            </label>
+
+            <button
+              type="button"
+              disabled={finalizing}
+              onClick={() => {
+                setSoError('');
+                setShowConfirmModal(true);
+              }}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#1C1512] hover:bg-[#2F231E] disabled:opacity-50 text-[#FAF5ED] font-extrabold shadow-2xs"
+            >
+              <ClipboardCheck className="w-4 h-4 text-[#D9A760]" />
+              <span>
+                {finalizing
+                  ? 'Mengunci Laporan SO...'
+                  : 'Selesaikan & Kunci Laporan Stock Opname'}
+              </span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      <div className="bg-white rounded-2xl border border-[#E5D7C4] p-5 shadow-2xs space-y-3">
+        <h3 className="text-sm font-extrabold text-[#1C1512]">
+          Arsip Stock Opname Bulanan (stock_opname_sessions)
+        </h3>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {soHistory.map((arch) => (
+            <div
+              key={arch.id}
+              className="p-4 rounded-xl border border-[#E5D7C4] bg-[#FAF6F0]/70 flex items-center justify-between gap-3"
+            >
+              <div>
+                <p className="font-extrabold text-[#1C1512]">SO {arch.period}</p>
+                <p className="text-[11px] text-slate-500">
+                  Tanggal: {formatDateID(arch.date)} • Oleh: {arch.staff}
+                </p>
+                <p className="text-[11px] mt-1 font-semibold text-slate-700">
+                  Sesuai: {arch.matchedCount} item • Selisih: {arch.discrepancyCount} item
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedArchive(arch)}
+                className="px-3 py-1.5 rounded-xl bg-white border border-[#D8CBB8] hover:bg-[#F3E9DB] font-bold text-[#1C1512]"
+              >
+                Detail SO
+              </button>
+            </div>
+          ))}
+          {soHistory.length === 0 && (
+            <p className="text-slate-400 py-4">Belum ada arsip Stock Opname bulanan di database.</p>
+          )}
+        </div>
+      </div>
+
+      {showConfirmModal && (
+        <ConfirmDialog
+          title={`Kunci Stock Opname ${periodLabel}?`}
+          message="Laporan Stock Opname akan disimpan ke tabel stock_opname_sessions & stock_opname_items melalui RPC finalize_stock_opname. Lanjutkan?"
+          confirmText="Ya, Kunci Laporan SO"
+          onCancel={() => setShowConfirmModal(false)}
+          onConfirm={async () => {
+            setShowConfirmModal(false);
+            setFinalizing(true);
+            try {
+              await onFinalizeSO({
+                startDate,
+                soDate,
+                periodLabel,
+                adjustToSystem,
+                rows: soRows,
+              });
+            } catch (err) {
+              setSoError(err.message || 'Gagal mengunci laporan Stock Opname.');
+            } finally {
+              setFinalizing(false);
+            }
+          }}
+        />
+      )}
+
+      {selectedArchive && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-2xl w-full p-6 shadow-xl border border-slate-200 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="font-extrabold text-slate-900 text-sm">
+                  Arsip Stock Opname — {selectedArchive.period}
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Tanggal: {formatDateID(selectedArchive.date)} • Petugas: {selectedArchive.staff}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedArchive(null)}
+                className="text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="max-h-72 overflow-auto border border-slate-200 rounded-xl">
+              <table className="w-full text-left border-collapse">
+                <thead className="bg-slate-50 border-b border-slate-200">
+                  <tr>
+                    <th className="py-2 px-3">Nama Barang</th>
+                    <th className="py-2 px-3 text-right">Sistem</th>
+                    <th className="py-2 px-3 text-right">Fisik</th>
+                    <th className="py-2 px-3 text-right">Selisih</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {selectedArchive.items.map((it, idx) => (
+                    <tr key={idx}>
+                      <td className="py-2 px-3 font-bold">{it.itemName}</td>
+                      <td className="py-2 px-3 text-right">
+                        {it.systemStock} {it.unit}
+                      </td>
+                      <td className="py-2 px-3 text-right font-bold">
+                        {it.physicalStock} {it.unit}
+                      </td>
+                      <td className="py-2 px-3 text-right font-bold">{it.diff}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setSelectedArchive(null)}
+                className="px-4 py-2 rounded-xl bg-slate-900 text-white font-semibold"
+              >
+                Tutup
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {excelPreviewPayload && (
+        <ExcelPreviewModal
+          payload={excelPreviewPayload}
+          onClose={() => setExcelPreviewPayload(null)}
+          onDownload={() => {
+            downloadApkSalatigaExcel(excelPreviewPayload);
+            setExcelPreviewPayload(null);
+            showNotice('Excel Diunduh', 'File Excel Stock Opname berhasil diunduh.');
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+// ============================================================================
+// 13. KOMPONEN MODAL PENDUKUNG
+// ============================================================================
+
+function ExcelPreviewModal({ payload, onClose, onDownload }) {
+  const { headerTitle, rightGroupTitle, rightColumns, dateList, rows } = payload;
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-900/65 flex items-center justify-center p-4">
+      <div className="bg-white rounded-2xl max-w-6xl w-full p-5 shadow-2xl border border-slate-200 flex flex-col max-h-[90vh] space-y-4">
+        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+          <div>
+            <h3 className="text-sm font-extrabold text-slate-900">
+              Preview Format Excel — {headerTitle}
+            </h3>
+            <p className="text-[11px] text-slate-500">
+              Periode: {formatDateSlash(dateList[0])} s/d{' '}
+              {formatDateSlash(dateList[dateList.length - 1])}
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onDownload}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <span>Unduh File Excel (.xls)</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-2 rounded-xl text-slate-400 hover:text-slate-700"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+        </div>
+
+        <div className="flex-1 overflow-auto border border-slate-300 rounded-xl">
+          <table className="w-full text-[11px] border-collapse">
+            <thead>
+              <tr>
+                <th className="bg-[#a6a6a6] border border-slate-600 px-2.5 py-1.5 text-left font-bold">
+                  {headerTitle}
+                </th>
+                <th
+                  colSpan={1 + dateList.length * 4 + rightColumns.length}
+                  className="bg-[#f2f2f2] border border-slate-600 px-2.5 py-1.5 text-left font-bold"
+                >
+                  TANGGAL: {formatDateSlash(dateList[0])} s/d{' '}
+                  {formatDateSlash(dateList[dateList.length - 1])}
+                </th>
+              </tr>
+              <tr>
+                <th className="bg-[#d9d9d9] border border-slate-600 px-2.5 py-1.5 text-left font-bold">
+                  TANGGAL
+                </th>
+                <th className="bg-[#d9d9d9] border border-slate-600 px-2 py-1.5"></th>
+                {dateList.map((d) => (
+                  <th
+                    key={d}
+                    colSpan={4}
+                    className="bg-[#6aa84f] border border-slate-600 px-2 py-1.5 text-center font-bold text-slate-900"
+                  >
+                    {formatDateSlash(d)}
+                  </th>
+                ))}
+                <th
+                  colSpan={rightColumns.length}
+                  className="bg-[#6aa84f] border border-slate-600 px-2 py-1.5 text-center font-bold text-slate-900"
+                >
+                  {rightGroupTitle}
+                </th>
+              </tr>
+              <tr>
+                <th className="bg-[#ffff00] border border-slate-600 px-2.5 py-1.5 text-center font-bold">
+                  ITEM
+                </th>
+                <th className="bg-[#ffff00] border border-slate-600 px-2.5 py-1.5 text-center font-bold">
+                  QTY
+                </th>
+                {dateList.map((d) => (
+                  <React.Fragment key={d}>
+                    <th className="bg-[#ffff00] border border-slate-600 px-2 py-1 text-center font-bold">
+                      OPEN
+                    </th>
+                    <th className="bg-[#ffff00] border border-slate-600 px-2 py-1 text-center font-bold">
+                      IN
+                    </th>
+                    <th className="bg-[#ffff00] border border-slate-600 px-2 py-1 text-center font-bold">
+                      OUT
+                    </th>
+                    <th className="bg-[#ffff00] border border-slate-600 px-2 py-1 text-center font-bold">
+                      END
+                    </th>
+                  </React.Fragment>
+                ))}
+                {rightColumns.map((col) => (
+                  <th
+                    key={col}
+                    className="bg-[#ffff00] border border-slate-600 px-2.5 py-1 text-center font-bold"
+                  >
+                    {col}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r, idx) => {
+                const bgClass = idx % 2 === 0 ? 'bg-[#d9e1f2]' : 'bg-[#e2efda]';
+                return (
+                  <tr key={idx} className={bgClass}>
+                    <td className="border border-slate-600 px-2.5 py-1 font-bold whitespace-nowrap">
+                      {r.itemName.toUpperCase()}
+                    </td>
+                    <td className="border border-slate-600 px-2 py-1 text-center">{r.unit}</td>
+                    {r.dailyLedger.map((dl) => (
+                      <React.Fragment key={dl.date}>
+                        <td className="border border-slate-600 px-2 py-1 text-center">{dl.open}</td>
+                        <td className="border border-slate-600 px-2 py-1 text-center">
+                          {dl.inQty > 0 ? dl.inQty : ''}
+                        </td>
+                        <td className="border border-slate-600 px-2 py-1 text-center">
+                          {dl.outQty > 0 ? dl.outQty : ''}
+                        </td>
+                        <td className="border border-slate-600 px-2 py-1 text-center font-bold">
+                          {dl.end}
+                        </td>
+                      </React.Fragment>
+                    ))}
+                    {r.rightCells.map((c, cIdx) => (
+                      <td
+                        key={cIdx}
+                        className={`border border-slate-600 px-2.5 py-1 ${
+                          c.align === 'left' ? 'text-left' : 'text-center'
+                        } ${c.bold ? 'font-bold' : ''}`}
+                      >
+                        {c.value}
+                      </td>
+                    ))}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ImageCropModal({ imageSrc, onCancel, onConfirmCrop }) {
+  const imgRef = useRef(null);
+  const [cropBox, setCropBox] = useState({ x: 8, y: 8, width: 84, height: 84 });
+  const [dragState, setDragState] = useState(null);
+
+  const handleMouseDown = (e, mode) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const rect = imgRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    setDragState({
+      mode,
+      startX: e.clientX,
+      startY: e.clientY,
+      rect,
+      initialBox: { ...cropBox },
+    });
+  };
+
+  useEffect(() => {
+    if (!dragState) return;
+    const handleMouseMove = (e) => {
+      const dxPct = ((e.clientX - dragState.startX) / dragState.rect.width) * 100;
+      const dyPct = ((e.clientY - dragState.startY) / dragState.rect.height) * 100;
+      const init = dragState.initialBox;
+
+      if (dragState.mode === 'move') {
+        const nx = Math.max(0, Math.min(100 - init.width, init.x + dxPct));
+        const ny = Math.max(0, Math.min(100 - init.height, init.y + dyPct));
+        setCropBox({ ...init, x: nx, y: ny });
+      } else if (dragState.mode === 'se') {
+        const nw = Math.max(15, Math.min(100 - init.x, init.width + dxPct));
+        const nh = Math.max(15, Math.min(100 - init.y, init.height + dyPct));
+        setCropBox({ ...init, width: nw, height: nh });
+      }
+    };
+    const handleMouseUp = () => setDragState(null);
+
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleMouseUp);
+    return () => {
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleMouseUp);
+    };
+  }, [dragState]);
+
+  const executeCrop = () => {
+    const img = imgRef.current;
+    if (!img) return;
+    const natW = img.naturalWidth || 800;
+    const natH = img.naturalHeight || 600;
+
+    const sx = (cropBox.x / 100) * natW;
+    const sy = (cropBox.y / 100) * natH;
+    const sw = (cropBox.width / 100) * natW;
+    const sh = (cropBox.height / 100) * natH;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(sw));
+    canvas.height = Math.max(1, Math.round(sh));
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+    onConfirmCrop(canvas.toDataURL('image/jpeg', 0.92));
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-900/75 flex items-center justify-center p-4">
+      <div className="bg-white rounded-2xl max-w-2xl w-full p-5 shadow-2xl border border-slate-200 space-y-4">
+        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+          <div className="flex items-center gap-2">
+            <Crop className="w-4 h-4 text-[#C88A3B]" />
+            <h3 className="text-sm font-extrabold text-slate-900">
+              Potong (Crop) Area Tabel Barang pada Foto
+            </h3>
+          </div>
+          <button type="button" onClick={onCancel} className="text-slate-400 hover:text-slate-700">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="relative bg-slate-950 rounded-xl overflow-hidden flex items-center justify-center max-h-[60vh] select-none">
+          <div className="relative inline-block">
+            <img
+              ref={imgRef}
+              src={imageSrc}
+              alt="Preview Crop"
+              className="max-h-[58vh] w-auto block opacity-85"
+            />
+            <div
+              onMouseDown={(e) => handleMouseDown(e, 'move')}
+              style={{
+                left: `${cropBox.x}%`,
+                top: `${cropBox.y}%`,
+                width: `${cropBox.width}%`,
+                height: `${cropBox.height}%`,
+              }}
+              className="absolute border-2 border-[#D9A760] bg-white/10 shadow-[0_0_0_9999px_rgba(0,0,0,0.45)] cursor-move"
+            >
+              <div
+                onMouseDown={(e) => handleMouseDown(e, 'se')}
+                className="w-4 h-4 bg-[#D9A760] border-2 border-white rounded-full absolute -right-2 -bottom-2 cursor-nwse-resize"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between text-xs">
+          <button
+            type="button"
+            onClick={() => setCropBox({ x: 0, y: 0, width: 100, height: 100 })}
+            className="px-3 py-2 rounded-xl border border-slate-200 font-semibold text-slate-600 hover:bg-slate-50"
+          >
+            Gunakan Seluruh Foto
+          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onCancel}
+              className="px-4 py-2 rounded-xl border border-slate-200 font-semibold text-slate-600"
+            >
+              Batal
+            </button>
+            <button
+              type="button"
+              onClick={executeCrop}
+              className="px-4 py-2 rounded-xl bg-[#1C1512] text-[#FAF5ED] font-extrabold"
+            >
+              Proses & Baca Foto
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ReversalDialog({ trx, onCancel, onConfirm }) {
+  const [reason, setReason] = useState('Salah input jumlah / item');
+  const [loading, setLoading] = useState(false);
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-4">
+      <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-slate-200 space-y-4 text-xs">
+        <div className="flex items-start gap-3">
+          <div className="w-9 h-9 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
+            <RotateCcw className="w-5 h-5" />
+          </div>
+          <div>
+            <h3 className="text-sm font-extrabold text-slate-900">
+              Buat Transaksi Pembalik (Reversal)?
+            </h3>
+            <p className="text-slate-600 mt-1 leading-relaxed">
+              Transaksi <strong>{trx.itemName}</strong> ({trx.qty} {trx.unit}) akan dibatalkan dengan membuat entri <code>REVERSAL</code> baru di database agar jejak audit tetap utuh.
+            </p>
+          </div>
+        </div>
+
+        <div>
+          <label className="block font-bold text-slate-600 mb-1">Alasan Pembatalan / Koreksi</label>
+          <input
+            type="text"
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            className="w-full px-3 py-2 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-semibold"
+          />
+        </div>
+
+        <div className="flex justify-end gap-2 pt-2">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="px-4 py-2 rounded-xl border border-slate-200 font-semibold text-slate-600"
+          >
+            Batal
+          </button>
+          <button
+            type="button"
+            disabled={loading}
+            onClick={async () => {
+              setLoading(true);
+              try {
+                await onConfirm(reason);
+              } finally {
+                setLoading(false);
+              }
+            }}
+            className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold"
+          >
+            {loading ? 'Memproses Reversal...' : 'Ya, Catat Reversal'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ConfirmDialog({
+  title,
+  message,
+  confirmText = 'Konfirmasi',
+  danger = false,
+  onCancel,
+  onConfirm,
+}) {
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-4">
+      <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-slate-200 space-y-4">
+        <div className="flex items-start gap-3">
+          <div
+            className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+              danger ? 'bg-rose-50 text-rose-600' : 'bg-amber-50 text-amber-700'
+            }`}
+          >
+            <AlertTriangle className="w-5 h-5" />
+          </div>
+          <div>
+            <h3 className="text-sm font-extrabold text-slate-900">{title}</h3>
+            <p className="text-xs text-slate-600 mt-1 leading-relaxed">{message}</p>
+          </div>
+        </div>
+        <div className="flex justify-end gap-2 pt-2 text-xs">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="px-4 py-2 rounded-xl border border-slate-200 font-semibold text-slate-600 hover:bg-slate-50"
+          >
+            Batal
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            className={`px-4 py-2 rounded-xl text-white font-bold ${
+              danger
+                ? 'bg-rose-600 hover:bg-rose-700'
+                : 'bg-[#1C1512] hover:bg-[#2F231E]'
+            }`}
+          >
+            {confirmText}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
