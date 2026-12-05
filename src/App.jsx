@@ -43,8 +43,8 @@ import {
 const HARDCODED_SUPABASE_URL = 'https://nvispglwegtipoudgsck.supabase.co';
 const HARDCODED_SUPABASE_ANON_KEY = 'sb_publishable_yRbMPRJ9dpqfdJw1TLRrtQ_vGvhmBgV';
 
-// Tempel Gemini API Key dari Google AI Studio (mendukung format AQ.... maupun AIzaSy...):
-const HARDCODED_GEMINI_API_KEY = 'AQ.Ab8RN6KLm_-O2DMMH-KP3wTu5Djdo-O7LIwgkVFvs-ni2uFBDw';
+// Tempel API Key AI gratis di sini (mendukung Groq "gsk_...", OpenRouter "sk-or-...", atau Google Gemini "AIzaSy..."):
+const HARDCODED_GEMINI_API_KEY = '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';
 
 const getEnvVar = (key) => {
   try {
@@ -543,10 +543,71 @@ async function scanImageWithGemini(dataUrl, promptText, responseSchema = null) {
   }
 
   // 2. Fallback langsung dari browser (untuk localhost / preview)
-  if (!apiKey) {
+  if (!apiKey || apiKey.includes('GANTI_DENGAN')) {
     throw new Error(
-      'Gemini API Key belum diisi pada konstanta HARDCODED_GEMINI_API_KEY di dalam kode.'
+      'API Key AI belum diisi pada konstanta HARDCODED_GEMINI_API_KEY (isi dengan key Groq gsk_... atau OpenRouter sk-or-...).'
     );
+  }
+
+  // Fallback langsung untuk Groq (gsk_...) di localhost
+  if (apiKey.startsWith('gsk_')) {
+    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model: 'meta-llama/llama-4-scout-17b-16e-instruct',
+        temperature: 0.1,
+        response_format: { type: 'json_object' },
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: `${promptText}\n\nWAJIB balas hanya dengan JSON valid.` },
+              { type: 'image_url', image_url: { url: dataUrl } },
+            ],
+          },
+        ],
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.error?.message || `Groq HTTP ${res.status}`);
+    }
+    const rawText = data?.choices?.[0]?.message?.content || '{}';
+    return JSON.parse(rawText.replace(/```json|```/g, '').trim());
+  }
+
+  // Fallback langsung untuk OpenRouter (sk-or-...) di localhost
+  if (apiKey.startsWith('sk-or-')) {
+    const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model: 'qwen/qwen2.5-vl-72b-instruct:free',
+        temperature: 0.1,
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: `${promptText}\n\nWAJIB balas hanya dengan JSON valid.` },
+              { type: 'image_url', image_url: { url: dataUrl } },
+            ],
+          },
+        ],
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.error?.message || `OpenRouter HTTP ${res.status}`);
+    }
+    const rawText = data?.choices?.[0]?.message?.content || '{}';
+    return JSON.parse(rawText.replace(/```json|```/g, '').trim());
   }
 
   const isVertexExpressKey = apiKey.startsWith('AQ.');
@@ -6876,4 +6937,4 @@ function downloadUsageChartImage({ usageRanking, periodLabel, cutoffIso, todayIs
       triggerBlobDownload(blob, `Grafik_Pemakaian_APK_Salatiga_${todayIso}.png`);
     }
   }, 'image/png');
-                }
+          }
