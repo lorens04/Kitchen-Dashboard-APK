@@ -3138,29 +3138,68 @@ function ResetDataModal({ onClose, onConfirmReset }) {
         </div>
 
         <div className="p-3.5 rounded-xl bg-rose-50/70 border border-rose-200 space-y-1.5 text-rose-950">
-          <p className="font-bold">Data yang akan dihapus permanen:</p>
+          <p className="font-bold">Riwayat yang selalu dihapus:</p>
           <ul className="list-disc pl-4 space-y-0.5 text-[11px]">
             <li>Seluruh riwayat <strong>Barang Masuk</strong> & <strong>Pemakaian Shift</strong></li>
             <li>Seluruh data <strong>Batch Tracking (FEFO)</strong></li>
             <li>Seluruh riwayat <strong>Evaluasi Mingguan</strong> & arsip <strong>Stock Opname</strong></li>
-            <li>Saldo stok seluruh barang akan dikembalikan ke <strong>0</strong></li>
           </ul>
           <p className="text-[11px] text-emerald-800 font-bold pt-1">
             *Akun login staf (Admin, Head Kitchen, dll.) TIDAK akan terhapus.
           </p>
         </div>
 
-        <label className="flex items-start gap-2.5 p-3 rounded-xl bg-[#FAF6F0] border border-[#E5D7C4] cursor-pointer">
-          <input
-            type="checkbox"
-            checked={deleteCatalogItems}
-            onChange={(e) => setDeleteCatalogItems(e.target.checked)}
-            className="w-4 h-4 mt-0.5 rounded border-slate-300 accent-rose-600"
-          />
-          <span className="font-bold text-[#1C1512]">
-            Hapus juga seluruh Master Daftar Barang (kosongkan katalog hingga 0 item)
-          </span>
-        </label>
+        <div className="space-y-2">
+          <p className="font-extrabold text-slate-800">Pilih perlakuan untuk Daftar Stok Barang:</p>
+
+          <label
+            className={`flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer transition-colors ${
+              !deleteCatalogItems
+                ? 'bg-[#FAF6F0] border-[#C88A3B] ring-1 ring-[#C88A3B]'
+                : 'bg-white border-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            <input
+              type="radio"
+              name="resetCatalogMode"
+              checked={!deleteCatalogItems}
+              onChange={() => setDeleteCatalogItems(false)}
+              className="w-4 h-4 mt-0.5 accent-[#1C1512]"
+            />
+            <div>
+              <p className="font-extrabold text-[#1C1512]">
+                Pertahankan Daftar Barang (Reset Saldo Stok ke 0)
+              </p>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Nama & kode barang tetap ada di Daftar Stok, hanya jumlah stoknya yang kembali 0.
+              </p>
+            </div>
+          </label>
+
+          <label
+            className={`flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer transition-colors ${
+              deleteCatalogItems
+                ? 'bg-rose-50/70 border-rose-400 ring-1 ring-rose-400'
+                : 'bg-white border-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            <input
+              type="radio"
+              name="resetCatalogMode"
+              checked={deleteCatalogItems}
+              onChange={() => setDeleteCatalogItems(true)}
+              className="w-4 h-4 mt-0.5 accent-rose-600"
+            />
+            <div>
+              <p className="font-extrabold text-rose-900">
+                Hapus Sekalian Semua Daftar Stok (0 Item)
+              </p>
+              <p className="text-[11px] text-rose-700 mt-0.5">
+                Kosongkan katalog barang sepenuhnya (cocok jika aplikasi akan dipakai untuk kitchen / outlet lain).
+              </p>
+            </div>
+          </label>
+        </div>
 
         <div>
           <label className="block font-bold text-slate-700 mb-1">
@@ -6864,4 +6903,4 @@ function ConfirmDialog({
       </div>
     </div>
   );
-    }
+          }
