@@ -5,14 +5,110 @@ export default async function handler(req, res) {
 
   try {
     const { apiKey: clientKey, promptText, mimeType, base64Data, generationConfig } = req.body || {};
-    const apiKey = (process.env.GEMINI_API_KEY || clientKey || '').trim();
+    const apiKey = (
+      process.env.GROQ_API_KEY ||
+      process.env.OPENROUTER_API_KEY ||
+      process.env.GEMINI_API_KEY ||
+      clientKey ||
+      ''
+    ).trim();
 
     if (!apiKey) {
       return res.status(400).json({
-        error: 'API Key Gemini belum diatur di server Vercel (GEMINI_API_KEY) maupun di kode.',
+        error: 'API Key AI belum diatur di server Vercel maupun di kode.',
       });
     }
 
+    const dataUri = `data:${mimeType || 'image/jpeg'};base64,${base64Data}`;
+
+    // 1. JIKA MENGGUNAKAN GROQ API KEY (gsk_...)
+    if (apiKey.startsWith('gsk_')) {
+      const groqModels = [
+        'meta-llama/llama-4-scout-17b-16e-instruct',
+        'llama-3.2-90b-vision-preview',
+        'llama-3.2-11b-vision-preview',
+      ];
+      let lastGroqErr = 'Gagal memanggil Groq Vision API';
+
+      for (const model of groqModels) {
+        const groqRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`,
+          },
+          body: JSON.stringify({
+            model,
+            temperature: 0.1,
+            response_format: { type: 'json_object' },
+            messages: [
+              {
+                role: 'user',
+                content: [
+                  { type: 'text', text: `${promptText}\n\nWAJIB balas hanya dengan JSON valid.` },
+                  { type: 'image_url', image_url: { url: dataUri } },
+                ],
+              },
+            ],
+          }),
+        });
+
+        const data = await groqRes.json().catch(() => ({}));
+        if (groqRes.ok) {
+          const contentText = data?.choices?.[0]?.message?.content || '{}';
+          return res.status(200).json({
+            candidates: [{ content: { parts: [{ text: contentText }] } }],
+          });
+        }
+        lastGroqErr = data?.error?.message || `Groq HTTP ${groqRes.status}`;
+      }
+      return res.status(502).json({ error: lastGroqErr });
+    }
+
+    // 2. JIKA MENGGUNAKAN OPENROUTER API KEY (sk-or-...)
+    if (apiKey.startsWith('sk-or-')) {
+      const orModels = [
+        'qwen/qwen2.5-vl-72b-instruct:free',
+        'google/gemini-2.0-flash-exp:free',
+        'meta-llama/llama-3.2-11b-vision-instruct:free',
+      ];
+      let lastOrErr = 'Gagal memanggil OpenRouter Vision API';
+
+      for (const model of orModels) {
+        const orRes = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`,
+          },
+          body: JSON.stringify({
+            model,
+            temperature: 0.1,
+            messages: [
+              {
+                role: 'user',
+                content: [
+                  { type: 'text', text: `${promptText}\n\nWAJIB balas hanya dengan JSON valid tanpa markdown.` },
+                  { type: 'image_url', image_url: { url: dataUri } },
+                ],
+              },
+            ],
+          }),
+        });
+
+        const data = await orRes.json().catch(() => ({}));
+        if (orRes.ok) {
+          const contentText = data?.choices?.[0]?.message?.content || '{}';
+          return res.status(200).json({
+            candidates: [{ content: { parts: [{ text: contentText }] } }],
+          });
+        }
+        lastOrErr = data?.error?.message || `OpenRouter HTTP ${orRes.status}`;
+      }
+      return res.status(502).json({ error: lastOrErr });
+    }
+
+    // 3. JIKA MENGGUNAKAN GOOGLE GEMINI / VERTEX EXPRESS KEY (AIzaSy... / AQ....)
     const isVertexExpressKey = apiKey.startsWith('AQ.');
     const endpoints = isVertexExpressKey
       ? [
