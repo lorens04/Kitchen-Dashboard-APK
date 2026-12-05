@@ -499,12 +499,6 @@ function getTodayIso() {
 
 async function scanImageWithGemini(dataUrl, promptText, responseSchema = null) {
   const apiKey = getActiveGeminiApiKey();
-  if (!apiKey) {
-    throw new Error(
-      'Gemini API Key belum diisi pada konstanta HARDCODED_GEMINI_API_KEY di dalam kode.'
-    );
-  }
-
   const base64Data = dataUrl.split(',')[1] || '';
   const mimeMatch = dataUrl.match(/^data:(.*?);base64,/);
   const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
@@ -514,6 +508,45 @@ async function scanImageWithGemini(dataUrl, promptText, responseSchema = null) {
   };
   if (responseSchema) {
     generationConfig.responseSchema = responseSchema;
+  }
+
+  // 1. Coba lewat Vercel Serverless Proxy (/api/scan) terlebih dahulu agar bebas CORS di domain .vercel.app
+  try {
+    const proxyRes = await fetch('/api/scan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        apiKey,
+        promptText,
+        mimeType,
+        base64Data,
+        generationConfig,
+      }),
+    });
+
+    if (proxyRes.ok) {
+      const proxyData = await proxyRes.json();
+      const rawText = proxyData?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+      const cleaned = rawText.replace(/```json|```/g, '').trim();
+      return JSON.parse(cleaned);
+    } else if (proxyRes.status !== 404 && proxyRes.status !== 405) {
+      const errJson = await proxyRes.json().catch(() => ({}));
+      if (errJson?.error) {
+        throw new Error(errJson.error);
+      }
+    }
+  } catch (proxyErr) {
+    // Jika /api/scan mengembalikan pesan error spesifik dari Google, tampilkan langsung
+    if (proxyErr?.message && !proxyErr.message.includes('Failed to fetch')) {
+      throw proxyErr;
+    }
+  }
+
+  // 2. Fallback langsung dari browser (untuk localhost / preview)
+  if (!apiKey) {
+    throw new Error(
+      'Gemini API Key belum diisi pada konstanta HARDCODED_GEMINI_API_KEY di dalam kode.'
+    );
   }
 
   const isVertexExpressKey = apiKey.startsWith('AQ.');
@@ -6843,4 +6876,4 @@ function downloadUsageChartImage({ usageRanking, periodLabel, cutoffIso, todayIs
       triggerBlobDownload(blob, `Grafik_Pemakaian_APK_Salatiga_${todayIso}.png`);
     }
   }, 'image/png');
-      }
+                }
