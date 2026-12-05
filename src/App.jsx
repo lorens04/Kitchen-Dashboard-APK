@@ -48,7 +48,7 @@ const HARDCODED_SUPABASE_ANON_KEY = 'sb_publishable_yRbMPRJ9dpqfdJw1TLRrtQ_vGvhm
 // Opsional: Tempel Gemini API Key gratis (dari https://aistudio.google.com/apikey)
 // agar fitur Scan Foto Otomatis (Daftar Stok, Barang Masuk, Pemakaian Shift) langsung aktif
 // di localhost maupun setelah online di Vercel/Netlify:
-const HARDCODED_GEMINI_API_KEY = 'AQ.Ab8RN6KPR8KxyAzlhTYFudXp2MQnhAW3xAydziYoGVfNA0O4KA';
+const HARDCODED_GEMINI_API_KEY = 'AQ.Ab8RN6KeEoAENT4lqh646-yM8-5WIqMPEpPy3RHoienvceIU5A';
 
 const getEnvVar = (key) => {
   try {
@@ -2014,6 +2014,48 @@ export default function App() {
     showNotice('Profil Akun Dihapus', 'Profil pengguna telah dihapus dari daftar akses dapur.');
   };
 
+  const handleResetTrialData = async ({ deleteCatalogItems = false }) => {
+    if (!canManageAccounts) {
+      showNotice('Akses Ditolak', 'Hanya Admin atau Head Kitchen yang dapat mereset data.');
+      return;
+    }
+
+    if (!supabase || isLocalDemoSession) {
+      setTransactions([]);
+      setBatches([]);
+      setSoHistory([]);
+      setWeeklyEvaluations([]);
+      if (deleteCatalogItems) {
+        setItems([]);
+      } else {
+        setItems((prev) => prev.map((it) => ({ ...it, stock: 0 })));
+      }
+      showNotice(
+        'Reset Data Berhasil',
+        deleteCatalogItems
+          ? 'Seluruh transaksi dan daftar barang berhasil dikosongkan.'
+          : 'Seluruh transaksi percobaan dihapus dan saldo stok direset ke 0.'
+      );
+      return;
+    }
+
+    const { error } = await supabase.rpc('reset_kitchen_trial_data', {
+      p_delete_items: Boolean(deleteCatalogItems),
+    });
+
+    if (error) {
+      throw new Error(error.message);
+    }
+
+    await refreshAllData();
+    showNotice(
+      'Reset Data Database Berhasil',
+      deleteCatalogItems
+        ? 'Seluruh transaksi percobaan, arsip SO, dan katalog barang telah dihapus bersih.'
+        : 'Seluruh transaksi percobaan & arsip SO telah dihapus, dan seluruh stok direset menjadi 0.'
+    );
+  };
+
   const handleAddItem = async (newItem) => {
     if (!supabase || isLocalDemoSession) {
       setItems((prev) => [...prev, { ...newItem, id: `local-${Date.now()}` }]);
@@ -2637,6 +2679,7 @@ export default function App() {
             onCreateAccount={handleCreateUserAccount}
             onUpdateAccount={handleUpdateUserProfile}
             onDeleteAccount={handleDeleteUserProfile}
+            onResetTrialData={handleResetTrialData}
             showNotice={showNotice}
           />
         )}
@@ -2673,6 +2716,7 @@ function SettingAkunPage({
   onCreateAccount,
   onUpdateAccount,
   onDeleteAccount,
+  onResetTrialData,
   showNotice,
 }) {
   const [name, setName] = useState('');
@@ -2691,6 +2735,12 @@ function SettingAkunPage({
 
   const [editingAccount, setEditingAccount] = useState(null);
   const [deletingAccount, setDeletingAccount] = useState(null);
+  const [showResetModal, setShowResetModal] = useState(false);
+
+  const isHeadOrAdmin =
+    currentUser.role === 'Admin' ||
+    currentUser.role === 'Head Kitchen' ||
+    Boolean(currentUser.canManageAccounts);
 
   const toggleMenuSelection = (menuId, currentList, setter) => {
     if (currentList.includes(menuId)) {
@@ -2999,122 +3049,140 @@ function SettingAkunPage({
           }}
         />
       )}
+
+      {/* ZONA RESET DATA MASA PERCOBAAN (KHUSUS ADMIN & HEAD KITCHEN) */}
+      {isHeadOrAdmin && (
+        <div className="bg-rose-50/70 rounded-2xl border border-rose-200 p-5 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="inline-flex items-center gap-1.5 text-rose-700 font-extrabold text-[11px] uppercase tracking-wider">
+              <AlertTriangle className="w-3.5 h-3.5" />
+              <span>Zona Berbahaya • Khusus Admin & Head Kitchen</span>
+            </div>
+            <h3 className="text-sm font-extrabold text-rose-950">
+              Reset Data Masa Percobaan (Hapus Semua Transaksi / Stok)
+            </h3>
+            <p className="text-[11px] text-rose-800 leading-relaxed">
+              Gunakan fitur ini jika masa percobaan selesai dan Anda ingin membersihkan seluruh riwayat barang masuk, pemakaian shift, evaluasi mingguan, serta arsip stock opname (akun user tetap aman).
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowResetModal(true)}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-extrabold shadow-2xs shrink-0 transition-colors"
+          >
+            <RotateCcw className="w-4 h-4" />
+            <span>Reset Semua Data</span>
+          </button>
+        </div>
+      )}
+
+      {showResetModal && (
+        <ResetDataModal
+          onClose={() => setShowResetModal(false)}
+          onConfirmReset={async (opts) => {
+            await onResetTrialData(opts);
+            setShowResetModal(false);
+          }}
+        />
+      )}
     </div>
   );
 }
 
-function EditAccountAccessModal({ account, onClose, onSave }) {
-  const [name, setName] = useState(account.name);
-  const [role, setRole] = useState(account.role);
-  const [allowedMenus, setAllowedMenus] = useState(
-    account.allowedMenus || ALL_MENU_PERMISSIONS.map((m) => m.id)
-  );
-  const [canApproveAudit, setCanApproveAudit] = useState(Boolean(account.canApproveAudit));
+function ResetDataModal({ onClose, onConfirmReset }) {
+  const [deleteCatalogItems, setDeleteCatalogItems] = useState(false);
+  const [confirmWord, setConfirmWord] = useState('');
+  const [resetting, setResetting] = useState(false);
+  const [errMsg, setErrMsg] = useState('');
 
-  const toggleMenu = (menuId) => {
-    if (allowedMenus.includes(menuId)) {
-      if (allowedMenus.length === 1) return;
-      setAllowedMenus(allowedMenus.filter((id) => id !== menuId));
-    } else {
-      setAllowedMenus([...allowedMenus, menuId]);
+  const isConfirmed = confirmWord.trim().toUpperCase() === 'RESET';
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    if (!isConfirmed) return;
+    setResetting(true);
+    setErrMsg('');
+    try {
+      await onConfirmReset({ deleteCatalogItems });
+    } catch (err) {
+      setErrMsg(err.message || 'Gagal mereset data database.');
+    } finally {
+      setResetting(false);
     }
   };
 
-  const handleSubmit = (e) => {
-    e.preventDefault();
-    if (!name.trim()) return;
-    onSave({
-      ...account,
-      name: name.trim(),
-      role: role.trim() || account.role,
-      canApproveAudit,
-      allowedMenus,
-    });
-  };
-
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-50 bg-slate-900/65 flex items-center justify-center p-4">
       <form
         onSubmit={handleSubmit}
-        className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl border border-slate-200 space-y-4 text-xs"
+        className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-rose-200 space-y-4 text-xs"
       >
-        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-          <h3 className="text-sm font-extrabold text-slate-900">
-            Atur Hak Akses — {account.name}
-          </h3>
+        <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
+              <AlertTriangle className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-sm font-extrabold text-slate-900">
+                Konfirmasi Reset Data Percobaan
+              </h3>
+              <p className="text-[11px] text-rose-600 font-semibold">
+                Tindakan ini permanen dan tidak dapat dibatalkan
+              </p>
+            </div>
+          </div>
           <button type="button" onClick={onClose} className="text-slate-400 hover:text-slate-700">
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div>
-            <label className="block font-bold text-slate-600 mb-1">Nama User</label>
-            <input
-              type="text"
-              required
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              className="w-full px-3 py-2 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-bold"
-            />
-          </div>
-          <div>
-            <label className="block font-bold text-slate-600 mb-1">Jabatan</label>
-            <select
-              value={role}
-              onChange={(e) => setRole(e.target.value)}
-              className="w-full px-3 py-2 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-bold"
-            >
-              <option value="Admin">Admin</option>
-              <option value="Head Kitchen">Head Kitchen</option>
-              <option value="Kapten Kitchen">Kapten Kitchen</option>
-              <option value="Senior Kitchen">Senior Kitchen</option>
-              <option value="Junior Kitchen">Junior Kitchen</option>
-              <option value="Cook Helper">Cook Helper</option>
-            </select>
-          </div>
+        <div className="p-3.5 rounded-xl bg-rose-50/70 border border-rose-200 space-y-1.5 text-rose-950">
+          <p className="font-bold">Data yang akan dihapus permanen:</p>
+          <ul className="list-disc pl-4 space-y-0.5 text-[11px]">
+            <li>Seluruh riwayat <strong>Barang Masuk</strong> & <strong>Pemakaian Shift</strong></li>
+            <li>Seluruh data <strong>Batch Tracking (FEFO)</strong></li>
+            <li>Seluruh riwayat <strong>Evaluasi Mingguan</strong> & arsip <strong>Stock Opname</strong></li>
+            <li>Saldo stok seluruh barang akan dikembalikan ke <strong>0</strong></li>
+          </ul>
+          <p className="text-[11px] text-emerald-800 font-bold pt-1">
+            *Akun login staf (Admin, Head Kitchen, dll.) TIDAK akan terhapus.
+          </p>
         </div>
 
-        <div className="p-3.5 rounded-xl bg-[#FAF6F0] border border-[#E5D7C4] space-y-2.5">
-          <p className="font-extrabold text-[#1C1512]">Menu yang Bisa Diakses:</p>
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-            {ALL_MENU_PERMISSIONS.map((menu) => {
-              const checked = allowedMenus.includes(menu.id);
-              return (
-                <label
-                  key={menu.id}
-                  className={`flex items-center gap-2 px-2.5 py-2 rounded-lg border cursor-pointer font-bold ${
-                    checked
-                      ? 'bg-[#1C1512] text-[#FAF5ED] border-[#1C1512]'
-                      : 'bg-white text-[#5C4B3E] border-[#DFD2C0]'
-                  }`}
-                >
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    onChange={() => toggleMenu(menu.id)}
-                    className="w-3.5 h-3.5 rounded"
-                  />
-                  <span>{menu.label}</span>
-                </label>
-              );
-            })}
-          </div>
+        <label className="flex items-start gap-2.5 p-3 rounded-xl bg-[#FAF6F0] border border-[#E5D7C4] cursor-pointer">
+          <input
+            type="checkbox"
+            checked={deleteCatalogItems}
+            onChange={(e) => setDeleteCatalogItems(e.target.checked)}
+            className="w-4 h-4 mt-0.5 rounded border-slate-300 accent-rose-600"
+          />
+          <span className="font-bold text-[#1C1512]">
+            Hapus juga seluruh Master Daftar Barang (kosongkan katalog hingga 0 item)
+          </span>
+        </label>
 
-          <label className="flex items-start gap-2 pt-1 font-bold text-[#4A3B31] cursor-pointer">
-            <input
-              type="checkbox"
-              checked={canApproveAudit}
-              onChange={(e) => setCanApproveAudit(e.target.checked)}
-              className="w-4 h-4 mt-0.5 rounded border-slate-300"
-            />
-            <span>
-              Izinkan Konfirmasi Penyesuaian Stok (Evaluasi Mingguan), Reversal & Kunci Stock Opname
-            </span>
+        <div>
+          <label className="block font-bold text-slate-700 mb-1">
+            Ketik <span className="font-mono text-rose-600">RESET</span> untuk mengonfirmasi:
           </label>
+          <input
+            type="text"
+            required
+            value={confirmWord}
+            onChange={(e) => setConfirmWord(e.target.value)}
+            placeholder="Ketik RESET"
+            className="w-full px-3.5 py-2 bg-white text-slate-900 border border-rose-300 rounded-xl font-mono font-extrabold uppercase focus:outline-none focus:ring-2 focus:ring-rose-500"
+          />
         </div>
 
-        <div className="flex justify-end gap-2 pt-2">
+        {errMsg && (
+          <p className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-semibold">
+            {errMsg}
+          </p>
+        )}
+
+        <div className="flex justify-end gap-2 pt-1">
           <button
             type="button"
             onClick={onClose}
@@ -3124,9 +3192,10 @@ function EditAccountAccessModal({ account, onClose, onSave }) {
           </button>
           <button
             type="submit"
-            className="px-4 py-2 rounded-xl bg-[#1C1512] text-[#FAF5ED] font-extrabold"
+            disabled={!isConfirmed || resetting}
+            className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white font-extrabold"
           >
-            Simpan Perubahan Akses
+            {resetting ? 'Mereset Database...' : 'Ya, Reset Semua Data'}
           </button>
         </div>
       </form>
@@ -6795,4 +6864,4 @@ function ConfirmDialog({
       </div>
     </div>
   );
-}
+    }
