@@ -44,7 +44,7 @@ const HARDCODED_SUPABASE_URL = 'https://nvispglwegtipoudgsck.supabase.co';
 const HARDCODED_SUPABASE_ANON_KEY = 'sb_publishable_yRbMPRJ9dpqfdJw1TLRrtQ_vGvhmBgV';
 
 // Tempel API Key AI gratis di sini (mendukung Groq "gsk_...", OpenRouter "sk-or-...", atau Google Gemini "AIzaSy..."):
-const HARDCODED_GEMINI_API_KEY = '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';
+const HARDCODED_GEMINI_API_KEY = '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';
 
 const getEnvVar = (key) => {
   try {
