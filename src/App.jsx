@@ -34,7 +34,6 @@ import {
   RefreshCw,
   RotateCcw,
   Database,
-  KeyRound,
 } from 'lucide-react';
 
 // ============================================================================
@@ -45,10 +44,10 @@ import {
 const HARDCODED_SUPABASE_URL = 'https://nvispglwegtipoudgsck.supabase.co';
 const HARDCODED_SUPABASE_ANON_KEY = 'sb_publishable_yRbMPRJ9dpqfdJw1TLRrtQ_vGvhmBgV';
 
-// Opsional: Tempel Gemini API Key gratis (dari https://aistudio.google.com/apikey)
+// Tempel Gemini API Key gratis dari https://aistudio.google.com/apikey (berawalan AIzaSy...)
 // agar fitur Scan Foto Otomatis (Daftar Stok, Barang Masuk, Pemakaian Shift) langsung aktif
-// di localhost maupun setelah online di Vercel/Netlify:
-const HARDCODED_GEMINI_API_KEY = 'AQ.Ab8RN6IejLMrTE84C8huIYp9H4AN6_a_WFTymgnXRHodriC3lA';
+// untuk seluruh staf dapur di localhost maupun setelah online di Vercel/Netlify:
+const HARDCODED_GEMINI_API_KEY = 'AQ.Ab8RN6KLm_-O2DMMH-KP3wTu5Djdo-O7LIwgkVFvs-ni2uFBDw';
 
 const getEnvVar = (key) => {
   try {
@@ -69,10 +68,6 @@ const getActiveGeminiApiKey = () => {
   if (envKey && envKey.trim() && !envKey.includes('GANTI-DENGAN')) {
     return envKey.trim();
   }
-  try {
-    const saved = window.localStorage.getItem('apk_salatiga_gemini_api_key');
-    if (saved && saved.trim()) return saved.trim();
-  } catch (_) {}
   return '';
 };
 
@@ -508,7 +503,9 @@ function getTodayIso() {
 async function scanImageWithGemini(dataUrl, promptText, responseSchema = null) {
   const apiKey = getActiveGeminiApiKey();
   if (!apiKey) {
-    throw new Error('MISSING_GEMINI_KEY');
+    throw new Error(
+      'Gemini API Key belum diisi pada konstanta HARDCODED_GEMINI_API_KEY di dalam kode.'
+    );
   }
 
   const base64Data = dataUrl.split(',')[1] || '';
@@ -522,17 +519,20 @@ async function scanImageWithGemini(dataUrl, promptText, responseSchema = null) {
     generationConfig.responseSchema = responseSchema;
   }
 
-  const candidateModels = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-3-flash-preview'];
+  const candidateModels = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
   let lastError = null;
 
   for (const modelName of candidateModels) {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         const response = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`,
+          `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`,
           {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': apiKey,
+            },
             body: JSON.stringify({
               contents: [
                 {
@@ -557,7 +557,7 @@ async function scanImageWithGemini(dataUrl, promptText, responseSchema = null) {
         if (!response.ok) {
           const apiMsg = data?.error?.message || `HTTP ${response.status}`;
           if (response.status === 400 || response.status === 403) {
-            throw new Error(`API Key Gemini tidak valid atau ditolak: ${apiMsg}`);
+            throw new Error(`API Key Gemini ditolak Google: ${apiMsg}`);
           }
           throw new Error(apiMsg);
         }
@@ -567,107 +567,14 @@ async function scanImageWithGemini(dataUrl, promptText, responseSchema = null) {
         return JSON.parse(cleaned);
       } catch (err) {
         lastError = err;
-        if (String(err.message || '').includes('API Key Gemini tidak valid')) {
+        if (String(err.message || '').includes('API Key Gemini ditolak')) {
           throw err;
         }
-        await new Promise((r) => setTimeout(r, 700));
+        await new Promise((r) => setTimeout(r, 600));
       }
     }
   }
   throw lastError || new Error('Gagal memproses foto dengan Gemini.');
-}
-
-function GeminiApiKeyModal({ onClose, onSaved }) {
-  const [keyInput, setKeyInput] = useState(() => getActiveGeminiApiKey());
-
-  const handleSave = (e) => {
-    e.preventDefault();
-    const cleaned = keyInput.trim();
-    if (!cleaned) return;
-    try {
-      window.localStorage.setItem('apk_salatiga_gemini_api_key', cleaned);
-    } catch (_) {}
-    onSaved(cleaned);
-  };
-
-  return (
-    <div className="fixed inset-0 z-50 bg-slate-900/65 flex items-center justify-center p-4">
-      <form
-        onSubmit={handleSave}
-        className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-[#E5D7C4] space-y-4 text-xs"
-      >
-        <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-[#FAF5ED] border border-[#E5D7C4] text-[#C88A3B] flex items-center justify-center shrink-0">
-              <KeyRound className="w-4 h-4" />
-            </div>
-            <div>
-              <h3 className="text-sm font-extrabold text-[#1C1512]">
-                Aktifkan Pembaca Gambar AI (Gemini)
-              </h3>
-              <p className="text-[11px] text-slate-500">
-                Diperlukan saat website dijalankan di localhost / Vercel / Netlify
-              </p>
-            </div>
-          </div>
-          <button type="button" onClick={onClose} className="text-slate-400 hover:text-slate-700">
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-
-        <div className="p-3.5 rounded-xl bg-[#FAF6F0] border border-[#E5D7C4] space-y-1.5 text-[#4A3B31]">
-          <p className="font-bold">Cara Mendapatkan Gemini API Key Gratis (30 Detik):</p>
-          <ol className="list-decimal pl-4 space-y-1 text-[11px]">
-            <li>
-              Buka{' '}
-              <a
-                href="https://aistudio.google.com/apikey"
-                target="_blank"
-                rel="noreferrer"
-                className="text-[#9A6B2F] font-extrabold underline"
-              >
-                aistudio.google.com/apikey
-              </a>{' '}
-              dan login dengan akun Google Anda.
-            </li>
-            <li>
-              Klik tombol <strong>Create API key</strong> lalu salin kodenya (berawalan{' '}
-              <code>AIzaSy...</code>).
-            </li>
-            <li>Tempelkan di bawah ini (atau di konstanta <code>HARDCODED_GEMINI_API_KEY</code> pada kode).</li>
-          </ol>
-        </div>
-
-        <div>
-          <label className="block font-bold text-slate-700 mb-1">Gemini API Key</label>
-          <input
-            type="text"
-            required
-            value={keyInput}
-            onChange={(e) => setKeyInput(e.target.value)}
-            placeholder="AIzaSy..."
-            className="w-full px-3.5 py-2.5 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-mono focus:outline-none focus:ring-2 focus:ring-[#C88A3B]"
-          />
-        </div>
-
-        <div className="flex justify-end gap-2 pt-1">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-2 rounded-xl border border-slate-200 font-semibold text-slate-600"
-          >
-            Batal
-          </button>
-          <button
-            type="submit"
-            className="px-4 py-2 rounded-xl bg-[#1C1512] hover:bg-[#2F231E] text-[#FAF5ED] font-extrabold"
-          >
-            Simpan & Lanjutkan Scan Foto
-          </button>
-        </div>
-      </form>
-    </div>
-  );
 }
 
 function normalizeItemName(str) {
@@ -1497,19 +1404,12 @@ export default function App() {
   const [dataLoading, setDataLoading] = useState(false);
   const [dataError, setDataError] = useState('');
   const [notice, setNotice] = useState(null);
-  const [showGeminiKeyModal, setShowGeminiKeyModal] = useState(false);
-  const [pendingScanRetry, setPendingScanRetry] = useState(null);
 
   const showNotice = useCallback((title, message) => {
     setNotice({ title, message });
     setTimeout(() => {
       setNotice((prev) => (prev?.title === title ? null : prev));
     }, 4500);
-  }, []);
-
-  const handleRequestGeminiKey = useCallback((retryCallback) => {
-    setPendingScanRetry(() => retryCallback);
-    setShowGeminiKeyModal(true);
   }, []);
 
   // --- SINKRONISASI SESI SUPABASE AUTH ---
@@ -2519,16 +2419,6 @@ export default function App() {
           <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
             <button
               type="button"
-              onClick={() => setShowGeminiKeyModal(true)}
-              className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1C1512] bg-[#FAF5ED] hover:bg-[#F3E9DB] border border-[#E5D7C4] px-3 py-2 rounded-xl transition-colors"
-              title="Atur Gemini API Key untuk fitur pembaca foto otomatis"
-            >
-              <KeyRound className="w-3.5 h-3.5 text-[#C88A3B]" />
-              <span>AI Scan Key</span>
-            </button>
-
-            <button
-              type="button"
               onClick={refreshAllData}
               disabled={dataLoading}
               className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1C1512] bg-[#FAF5ED] hover:bg-[#F3E9DB] disabled:opacity-50 border border-[#E5D7C4] px-3 py-2 rounded-xl transition-colors"
@@ -2616,7 +2506,6 @@ export default function App() {
             onUpdateItem={handleUpdateItem}
             onDeleteItem={handleDeleteItem}
             onBulkDeleteItems={handleBulkDeleteItems}
-            onRequestGeminiKey={handleRequestGeminiKey}
             showNotice={showNotice}
           />
         )}
@@ -2630,7 +2519,6 @@ export default function App() {
             canApproveAudit={canApproveAudit}
             onConfirmStockIn={handleConfirmStockIn}
             onReverseTransaction={handleReverseTransaction}
-            onRequestGeminiKey={handleRequestGeminiKey}
             showNotice={showNotice}
           />
         )}
@@ -2643,7 +2531,6 @@ export default function App() {
             canApproveAudit={canApproveAudit}
             onSubmitUsage={handleSubmitUsage}
             onReverseTransaction={handleReverseTransaction}
-            onRequestGeminiKey={handleRequestGeminiKey}
             showNotice={showNotice}
           />
         )}
@@ -2684,24 +2571,6 @@ export default function App() {
           />
         )}
       </main>
-
-      {showGeminiKeyModal && (
-        <GeminiApiKeyModal
-          onClose={() => {
-            setShowGeminiKeyModal(false);
-            setPendingScanRetry(null);
-          }}
-          onSaved={() => {
-            setShowGeminiKeyModal(false);
-            showNotice('Gemini API Key Tersimpan', 'Fitur pembaca gambar AI siap digunakan.');
-            if (pendingScanRetry) {
-              const fn = pendingScanRetry;
-              setPendingScanRetry(null);
-              fn();
-            }
-          }}
-        />
-      )}
     </div>
   );
 }
@@ -3203,20 +3072,20 @@ function ResetDataModal({ onClose, onConfirmReset }) {
 
         <div>
           <label className="block font-bold text-slate-700 mb-1">
-            Ketik <span className="font-mono text-rose-600">RESET</span> untuk mengonfirmasi:
+            Ketik <code className="text-rose-600">RESET</code> untuk mengonfirmasi:
           </label>
           <input
             type="text"
             required
             value={confirmWord}
             onChange={(e) => setConfirmWord(e.target.value)}
-            placeholder="Ketik RESET"
-            className="w-full px-3.5 py-2 bg-white text-slate-900 border border-rose-300 rounded-xl font-mono font-extrabold uppercase focus:outline-none focus:ring-2 focus:ring-rose-500"
+            placeholder="RESET"
+            className="w-full px-3.5 py-2.5 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-extrabold uppercase focus:outline-none focus:ring-2 focus:ring-rose-500"
           />
         </div>
 
         {errMsg && (
-          <p className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-semibold">
+          <p className="text-rose-600 font-semibold bg-rose-50 border border-rose-200 px-3 py-2 rounded-xl">
             {errMsg}
           </p>
         )}
@@ -3833,7 +3702,6 @@ function DaftarStokPage({
   onUpdateItem,
   onDeleteItem,
   onBulkDeleteItems,
-  onRequestGeminiKey,
   showNotice,
 }) {
   const [search, setSearch] = useState('');
@@ -3915,11 +3783,7 @@ Aturan kategori:
         );
       }
     } catch (err) {
-      if (err.message === 'MISSING_GEMINI_KEY' && onRequestGeminiKey) {
-        onRequestGeminiKey(() => handleProcessCatalogPhoto(croppedDataUrl));
-      } else {
-        showNotice('Gagal Membaca Foto', err.message || 'Pastikan foto jelas dan terang.');
-      }
+      showNotice('Gagal Membaca Foto', err.message || 'Pastikan foto jelas dan terang.');
     } finally {
       setIsScanningPhoto(false);
     }
@@ -4640,7 +4504,6 @@ function BarangMasukPage({
   canApproveAudit,
   onConfirmStockIn,
   onReverseTransaction,
-  onRequestGeminiKey,
   showNotice,
 }) {
   const [date, setDate] = useState(() => getTodayIso());
@@ -4759,11 +4622,7 @@ Kembalikan JSON dengan format:
         );
       }
     } catch (err) {
-      if (err.message === 'MISSING_GEMINI_KEY' && onRequestGeminiKey) {
-        onRequestGeminiKey(() => handleProcessSuratKapitalan(croppedDataUrl));
-      } else {
-        showNotice('Gagal Membaca Surat', err.message || 'Coba ulangi dengan foto yang lebih jelas.');
-      }
+      showNotice('Gagal Membaca Surat', err.message || 'Coba ulangi dengan foto yang lebih jelas.');
     } finally {
       setIsScanningSurat(false);
     }
@@ -5160,7 +5019,6 @@ function PemakaianShiftPage({
   canApproveAudit,
   onSubmitUsage,
   onReverseTransaction,
-  onRequestGeminiKey,
   showNotice,
 }) {
   const [date, setDate] = useState(() => getTodayIso());
@@ -5289,11 +5147,7 @@ ${catalogListText}`;
         );
       }
     } catch (err) {
-      if (err.message === 'MISSING_GEMINI_KEY' && onRequestGeminiKey) {
-        onRequestGeminiKey(() => handleProcessUsageSheet(croppedDataUrl));
-      } else {
-        setValidationError(err.message || 'Gagal membaca foto lembar pemakaian.');
-      }
+      setValidationError(err.message || 'Gagal membaca foto lembar pemakaian.');
     } finally {
       setIsScanningUsage(false);
     }
@@ -6903,4 +6757,4 @@ function ConfirmDialog({
       </div>
     </div>
   );
-          }
+                     }
