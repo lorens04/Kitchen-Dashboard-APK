@@ -40,13 +40,10 @@ import {
 // 1. KONFIGURASI SUPABASE & GEMINI API KEY (TEMPEL KUNCI ANDA DI SINI)
 // ============================================================================
 
-// Ganti kedua nilai Supabase di bawah ini dengan Project URL & Anon Public Key Anda:
 const HARDCODED_SUPABASE_URL = 'https://nvispglwegtipoudgsck.supabase.co';
 const HARDCODED_SUPABASE_ANON_KEY = 'sb_publishable_yRbMPRJ9dpqfdJw1TLRrtQ_vGvhmBgV';
 
-// Tempel Gemini API Key gratis dari https://aistudio.google.com/apikey (berawalan AIzaSy...)
-// agar fitur Scan Foto Otomatis (Daftar Stok, Barang Masuk, Pemakaian Shift) langsung aktif
-// untuk seluruh staf dapur di localhost maupun setelah online di Vercel/Netlify:
+// Tempel Gemini API Key dari Google AI Studio (mendukung format AQ.... maupun AIzaSy...):
 const HARDCODED_GEMINI_API_KEY = 'AQ.Ab8RN6KLm_-O2DMMH-KP3wTu5Djdo-O7LIwgkVFvs-ni2uFBDw';
 
 const getEnvVar = (key) => {
@@ -519,46 +516,57 @@ async function scanImageWithGemini(dataUrl, promptText, responseSchema = null) {
     generationConfig.responseSchema = responseSchema;
   }
 
-  const candidateModels = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
+  const isVertexExpressKey = apiKey.startsWith('AQ.');
+  const candidateEndpoints = isVertexExpressKey
+    ? [
+        `https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
+          apiKey
+        )}`,
+        `https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.0-flash-001:generateContent?key=${encodeURIComponent(
+          apiKey
+        )}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent`,
+      ]
+    : [
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent`,
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent`,
+      ];
+
   let lastError = null;
 
-  for (const modelName of candidateModels) {
+  for (const endpointUrl of candidateEndpoints) {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        const response = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-goog-api-key': apiKey,
-            },
-            body: JSON.stringify({
-              contents: [
-                {
-                  role: 'user',
-                  parts: [
-                    { text: promptText },
-                    {
-                      inlineData: {
-                        mimeType,
-                        data: base64Data,
-                      },
+        const headers = { 'Content-Type': 'application/json' };
+        if (!endpointUrl.includes('?key=')) {
+          headers['x-goog-api-key'] = apiKey;
+        }
+
+        const response = await fetch(endpointUrl, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  { text: promptText },
+                  {
+                    inlineData: {
+                      mimeType,
+                      data: base64Data,
                     },
-                  ],
-                },
-              ],
-              generationConfig,
-            }),
-          }
-        );
+                  },
+                ],
+              },
+            ],
+            generationConfig,
+          }),
+        });
 
         const data = await response.json().catch(() => ({}));
         if (!response.ok) {
           const apiMsg = data?.error?.message || `HTTP ${response.status}`;
-          if (response.status === 400 || response.status === 403) {
-            throw new Error(`API Key Gemini ditolak Google: ${apiMsg}`);
-          }
           throw new Error(apiMsg);
         }
 
@@ -567,591 +575,12 @@ async function scanImageWithGemini(dataUrl, promptText, responseSchema = null) {
         return JSON.parse(cleaned);
       } catch (err) {
         lastError = err;
-        if (String(err.message || '').includes('API Key Gemini ditolak')) {
-          throw err;
-        }
-        await new Promise((r) => setTimeout(r, 600));
+        await new Promise((r) => setTimeout(r, 500));
       }
     }
   }
-  throw lastError || new Error('Gagal memproses foto dengan Gemini.');
-}
-
-function normalizeItemName(str) {
-  return String(str || '')
-    .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function findBestMatchingStockItem(items, candidateCode, candidateName) {
-  const normCode = normalizeItemName(candidateCode);
-  const normName = normalizeItemName(candidateName);
-
-  if (normCode) {
-    const byCode = items.find((it) => normalizeItemName(it.itemCode) === normCode);
-    if (byCode) return byCode;
-  }
-  if (!normName) return null;
-
-  const exact = items.find((it) => normalizeItemName(it.name) === normName);
-  if (exact) return exact;
-
-  const partial = items.find((it) => {
-    const itNorm = normalizeItemName(it.name);
-    return itNorm.includes(normName) || normName.includes(itNorm);
-  });
-  if (partial) return partial;
-
-  const candTokens = normName.split(' ').filter((w) => w.length >= 3);
-  if (candTokens.length > 0) {
-    let bestItem = null;
-    let bestScore = 0;
-    items.forEach((it) => {
-      const itTokens = normalizeItemName(it.name).split(' ');
-      const overlap = candTokens.filter((t) =>
-        itTokens.some((tok) => tok === t || (tok.length >= 4 && t.startsWith(tok.slice(0, 4))))
-      ).length;
-      const score = overlap / Math.max(candTokens.length, itTokens.length);
-      if (score >= 0.5 && score > bestScore) {
-        bestScore = score;
-        bestItem = it;
-      }
-    });
-    if (bestItem) return bestItem;
-  }
-
-  return null;
-}
-
-function getOffsetDateIso(daysOffset) {
-  const dt = new Date();
-  dt.setDate(dt.getDate() + daysOffset);
-  const y = dt.getFullYear();
-  const m = String(dt.getMonth() + 1).padStart(2, '0');
-  const d = String(dt.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
-function getStartOfMonthIso() {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  return `${y}-${m}-01`;
-}
-
-function getEndOfMonthIso() {
-  const now = new Date();
-  const lastDay = new Date(now.getFullYear(), now.getMonth() + 1, 0);
-  const y = lastDay.getFullYear();
-  const m = String(lastDay.getMonth() + 1).padStart(2, '0');
-  const d = String(lastDay.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
-function toLocalIsoDate(dt) {
-  const y = dt.getFullYear();
-  const m = String(dt.getMonth() + 1).padStart(2, '0');
-  const d = String(dt.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
-function getPeriodRange(periodKey) {
-  const now = new Date();
-  const todayIso = toLocalIsoDate(now);
-
-  if (periodKey === 'today') {
-    return {
-      startIso: todayIso,
-      endIso: todayIso,
-      label: `Hari Ini (${formatDateID(todayIso)})`,
-    };
-  }
-
-  if (periodKey === 'yesterday') {
-    const yesterday = new Date(now);
-    yesterday.setDate(now.getDate() - 1);
-    const yestIso = toLocalIsoDate(yesterday);
-    return {
-      startIso: yestIso,
-      endIso: yestIso,
-      label: `Kemarin (${formatDateID(yestIso)})`,
-    };
-  }
-
-  if (periodKey === 'this_week') {
-    const day = now.getDay();
-    const diffToMonday = day === 0 ? -6 : 1 - day;
-    const monday = new Date(now);
-    monday.setDate(now.getDate() + diffToMonday);
-    return {
-      startIso: toLocalIsoDate(monday),
-      endIso: todayIso,
-      label: 'Minggu Ini',
-    };
-  }
-
-  if (periodKey === 'last_week') {
-    const day = now.getDay();
-    const diffToThisMonday = day === 0 ? -6 : 1 - day;
-    const lastMonday = new Date(now);
-    lastMonday.setDate(now.getDate() + diffToThisMonday - 7);
-    const lastSunday = new Date(lastMonday);
-    lastSunday.setDate(lastMonday.getDate() + 6);
-    return {
-      startIso: toLocalIsoDate(lastMonday),
-      endIso: toLocalIsoDate(lastSunday),
-      label: 'Minggu Lalu',
-    };
-  }
-
-  if (periodKey === 'last_month') {
-    const firstLastMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-    const endLastMonth = new Date(now.getFullYear(), now.getMonth(), 0);
-    return {
-      startIso: toLocalIsoDate(firstLastMonth),
-      endIso: toLocalIsoDate(endLastMonth),
-      label: `Bulan Lalu (${formatMonthYearID(toLocalIsoDate(firstLastMonth))})`,
-    };
-  }
-
-  return {
-    startIso: getStartOfMonthIso(),
-    endIso: todayIso,
-    label: `Bulan Ini (${formatMonthYearID(todayIso)})`,
-  };
-}
-
-function formatDateID(isoDate) {
-  if (!isoDate) return '-';
-  const clean = String(isoDate).slice(0, 10);
-  const parts = clean.split('-');
-  if (parts.length !== 3) return clean;
-  const months = [
-    'Jan',
-    'Feb',
-    'Mar',
-    'Apr',
-    'Mei',
-    'Jun',
-    'Jul',
-    'Agu',
-    'Sep',
-    'Okt',
-    'Nov',
-    'Des',
-  ];
-  const mIdx = parseInt(parts[1], 10) - 1;
-  return `${parts[2]} ${months[mIdx] || parts[1]} ${parts[0]}`;
-}
-
-function formatFullDayDateID(isoDate) {
-  const dt = isoDate ? new Date(`${isoDate}T00:00:00`) : new Date();
-  const days = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
-  const months = [
-    'Januari',
-    'Februari',
-    'Maret',
-    'April',
-    'Mei',
-    'Juni',
-    'Juli',
-    'Agustus',
-    'September',
-    'Oktober',
-    'November',
-    'Desember',
-  ];
-  return `${days[dt.getDay()]}, ${dt.getDate()} ${months[dt.getMonth()]} ${dt.getFullYear()}`;
-}
-
-function formatDateSlash(isoDate) {
-  if (!isoDate) return '-';
-  const clean = String(isoDate).slice(0, 10);
-  const parts = clean.split('-');
-  if (parts.length !== 3) return clean;
-  return `${parts[2]}/${parts[1]}/${parts[0]}`;
-}
-
-function formatMonthYearID(isoDate) {
-  const dt = isoDate ? new Date(`${isoDate}T00:00:00`) : new Date();
-  const months = [
-    'Januari',
-    'Februari',
-    'Maret',
-    'April',
-    'Mei',
-    'Juni',
-    'Juli',
-    'Agustus',
-    'September',
-    'Oktober',
-    'November',
-    'Desember',
-  ];
-  return `${months[dt.getMonth()]} ${dt.getFullYear()}`;
-}
-
-function getStockStatus(item) {
-  const stock = Number(item.stock || 0);
-  const min = Number(item.minStock || 0);
-  if (stock <= 0) {
-    return {
-      label: 'Habis',
-      badgeClass: 'bg-rose-50 text-rose-700 border-rose-200',
-    };
-  }
-  if (stock <= min) {
-    return {
-      label: 'Menipis',
-      badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
-    };
-  }
-  return {
-    label: 'Aman',
-    badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-  };
-}
-
-function getDateRangeList(startIso, endIso) {
-  if (!startIso || !endIso) return [getTodayIso()];
-  const start = new Date(`${startIso}T00:00:00`);
-  const end = new Date(`${endIso}T00:00:00`);
-  if (isNaN(start.getTime()) || isNaN(end.getTime()) || start > end) {
-    return [endIso || startIso];
-  }
-  const result = [];
-  const cur = new Date(start);
-  let safety = 0;
-  while (cur <= end && safety < 35) {
-    const y = cur.getFullYear();
-    const m = String(cur.getMonth() + 1).padStart(2, '0');
-    const d = String(cur.getDate()).padStart(2, '0');
-    result.push(`${y}-${m}-${d}`);
-    cur.setDate(cur.getDate() + 1);
-    safety += 1;
-  }
-  return result.length > 0 ? result : [endIso];
-}
-
-function buildDailyLedgerForItem(item, transactions, dateList) {
-  const currentStock = Number(item.stock || 0);
-  const firstDate = dateList[0];
-
-  const netFromFirstDate = transactions
-    .filter((t) => t.itemId === item.id && t.date >= firstDate)
-    .reduce((sum, t) => sum + Number(t.signedQty || 0), 0);
-
-  let runningOpen = Number((currentStock - netFromFirstDate).toFixed(2));
-  if (runningOpen < 0) runningOpen = 0;
-
-  return dateList.map((d) => {
-    const dayTrx = transactions.filter((t) => t.itemId === item.id && t.date === d);
-    const inQty = dayTrx
-      .filter((t) => t.type === 'MASUK')
-      .reduce((s, t) => s + Number(t.qty || 0), 0);
-    const outQty = dayTrx
-      .filter((t) => t.type === 'PEMAKAIAN')
-      .reduce((s, t) => s + Number(t.qty || 0), 0);
-    const adjQty = dayTrx
-      .filter((t) => t.type === 'PENYESUAIAN' || t.type === 'REVERSAL')
-      .reduce((s, t) => s + Number(t.signedQty || 0), 0);
-
-    const endQty = Number((runningOpen + inQty - outQty + adjQty).toFixed(2));
-    const row = {
-      date: d,
-      open: runningOpen,
-      inQty,
-      outQty,
-      end: endQty,
-    };
-    runningOpen = endQty;
-    return row;
-  });
-}
-
-function downloadApkSalatigaExcel(payload) {
-  const { filename, headerTitle, rightGroupTitle, rightColumns, dateList, rows } = payload;
-
-  const dateHeadersHtml = dateList
-    .map(
-      (d) =>
-        `<th colspan="4" style="background:#6aa84f;border:1px solid #444;padding:6px;text-align:center;font-weight:bold;">${formatDateSlash(
-          d
-        )}</th>`
-    )
-    .join('');
-
-  const subHeadersHtml = dateList
-    .map(
-      () => `
-      <th style="background:#ffff00;border:1px solid #444;padding:5px;text-align:center;font-weight:bold;">OPEN</th>
-      <th style="background:#ffff00;border:1px solid #444;padding:5px;text-align:center;font-weight:bold;">IN</th>
-      <th style="background:#ffff00;border:1px solid #444;padding:5px;text-align:center;font-weight:bold;">OUT</th>
-      <th style="background:#ffff00;border:1px solid #444;padding:5px;text-align:center;font-weight:bold;">END</th>
-    `
-    )
-    .join('');
-
-  const rightHeadersHtml = rightColumns
-    .map(
-      (col) =>
-        `<th style="background:#ffff00;border:1px solid #444;padding:5px;text-align:center;font-weight:bold;">${col}</th>`
-    )
-    .join('');
-
-  const bodyRowsHtml = rows
-    .map((r, idx) => {
-      const bg = idx % 2 === 0 ? '#d9e1f2' : '#e2efda';
-      const dailyCells = r.dailyLedger
-        .map(
-          (dl) => `
-          <td style="background:${bg};border:1px solid #444;padding:5px;text-align:center;">${dl.open}</td>
-          <td style="background:${bg};border:1px solid #444;padding:5px;text-align:center;">${
-            dl.inQty > 0 ? dl.inQty : ''
-          }</td>
-          <td style="background:${bg};border:1px solid #444;padding:5px;text-align:center;">${
-            dl.outQty > 0 ? dl.outQty : ''
-          }</td>
-          <td style="background:${bg};border:1px solid #444;padding:5px;text-align:center;font-weight:bold;">${
-            dl.end
-          }</td>
-        `
-        )
-        .join('');
-
-      const rightCells = r.rightCells
-        .map(
-          (c) =>
-            `<td style="background:${bg};border:1px solid #444;padding:5px;text-align:${
-              c.align || 'center'
-            };${c.bold ? 'font-weight:bold;' : ''}">${c.value}</td>`
-        )
-        .join('');
-
-      return `
-        <tr>
-          <td style="background:${bg};border:1px solid #444;padding:5px;font-weight:bold;">${r.itemName.toUpperCase()}</td>
-          <td style="background:${bg};border:1px solid #444;padding:5px;text-align:center;">${
-        r.unit
-      }</td>
-          ${dailyCells}
-          ${rightCells}
-        </tr>
-      `;
-    })
-    .join('');
-
-  const totalCols = 2 + dateList.length * 4 + rightColumns.length;
-  const html = `
-    <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
-    <head><meta charset="utf-8" /></head>
-    <body>
-      <table style="border-collapse:collapse;font-family:Calibri,Arial,sans-serif;font-size:11pt;">
-        <tr>
-          <th style="background:#a6a6a6;border:1px solid #444;padding:6px;text-align:left;font-weight:bold;">${headerTitle}</th>
-          <th colspan="${totalCols - 1}" style="background:#f2f2f2;border:1px solid #444;padding:6px;text-align:left;">TANGGAL: ${formatDateSlash(
-    dateList[0]
-  )} s/d ${formatDateSlash(dateList[dateList.length - 1])}</th>
-        </tr>
-        <tr>
-          <th style="background:#d9d9d9;border:1px solid #444;padding:6px;text-align:left;font-weight:bold;">TANGGAL</th>
-          <th style="background:#d9d9d9;border:1px solid #444;padding:6px;"></th>
-          ${dateHeadersHtml}
-          <th colspan="${
-            rightColumns.length
-          }" style="background:#6aa84f;border:1px solid #444;padding:6px;text-align:center;font-weight:bold;">${rightGroupTitle}</th>
-        </tr>
-        <tr>
-          <th style="background:#ffff00;border:1px solid #444;padding:5px;text-align:center;font-weight:bold;">ITEM</th>
-          <th style="background:#ffff00;border:1px solid #444;padding:5px;text-align:center;font-weight:bold;">QTY</th>
-          ${subHeadersHtml}
-          ${rightHeadersHtml}
-        </tr>
-        ${bodyRowsHtml}
-      </table>
-    </body>
-    </html>
-  `;
-
-  const blob = new Blob([html], { type: 'application/vnd.ms-excel;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
-}
-
-function downloadUsageChartExcel({ usageRanking, periodLabel, cutoffIso, todayIso }) {
-  const rowsHtml = usageRanking
-    .map((r, idx) => {
-      const bg = idx % 2 === 0 ? '#ffffff' : '#faf6f0';
-      return `
-        <tr>
-          <td style="background:${bg};border:1px solid #444;padding:6px;text-align:center;font-weight:bold;">${idx + 1}</td>
-          <td style="background:${bg};border:1px solid #444;padding:6px;font-family:monospace;">${r.itemCode}</td>
-          <td style="background:${bg};border:1px solid #444;padding:6px;font-weight:bold;">${r.name}</td>
-          <td style="background:${bg};border:1px solid #444;padding:6px;text-align:center;">${r.category}</td>
-          <td style="background:${bg};border:1px solid #444;padding:6px;text-align:right;font-weight:bold;">${r.totalOut}</td>
-          <td style="background:${bg};border:1px solid #444;padding:6px;text-align:center;">${r.unit}</td>
-        </tr>
-      `;
-    })
-    .join('');
-
-  const html = `
-    <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
-    <head><meta charset="utf-8" /></head>
-    <body>
-      <table style="border-collapse:collapse;font-family:Calibri,Arial,sans-serif;font-size:11pt;">
-        <tr>
-          <th colspan="6" style="background:#1c1512;color:#faf5ed;border:1px solid #444;padding:8px;text-align:left;font-size:12pt;">
-            APK SALATIGA — EVALUASI PEMAKAIAN BARANG TERBANYAK (${periodLabel.toUpperCase()})
-          </th>
-        </tr>
-        <tr>
-          <td colspan="6" style="background:#f3e9db;border:1px solid #444;padding:6px;font-weight:bold;">
-            Periode Data: ${formatDateID(cutoffIso)} s/d ${formatDateID(todayIso)}
-          </td>
-        </tr>
-        <tr>
-          <th style="background:#c88a3b;color:#1c1512;border:1px solid #444;padding:6px;text-align:center;">PERINGKAT</th>
-          <th style="background:#c88a3b;color:#1c1512;border:1px solid #444;padding:6px;text-align:left;">KODE BARANG</th>
-          <th style="background:#c88a3b;color:#1c1512;border:1px solid #444;padding:6px;text-align:left;">NAMA BARANG</th>
-          <th style="background:#c88a3b;color:#1c1512;border:1px solid #444;padding:6px;text-align:center;">KATEGORI</th>
-          <th style="background:#c88a3b;color:#1c1512;border:1px solid #444;padding:6px;text-align:right;">TOTAL KELUAR</th>
-          <th style="background:#c88a3b;color:#1c1512;border:1px solid #444;padding:6px;text-align:center;">SATUAN</th>
-        </tr>
-        ${rowsHtml}
-      </table>
-    </body>
-    </html>
-  `;
-
-  const blob = new Blob([html], { type: 'application/vnd.ms-excel;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = `Grafik_Pemakaian_Terbanyak_APK_Salatiga_${todayIso}.xls`;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
-}
-
-function downloadUsageChartImage({ usageRanking, periodLabel, cutoffIso, todayIso }) {
-  const width = 920;
-  const rowHeight = 54;
-  const headerHeight = 115;
-  const footerHeight = 44;
-  const height = headerHeight + Math.max(1, usageRanking.length) * rowHeight + footerHeight;
-
-  const canvas = document.createElement('canvas');
-  canvas.width = width * 2;
-  canvas.height = height * 2;
-  const ctx = canvas.getContext('2d');
-  ctx.scale(2, 2);
-
-  ctx.fillStyle = '#FAF6F0';
-  ctx.fillRect(0, 0, width, height);
-
-  ctx.fillStyle = '#1C1512';
-  ctx.fillRect(0, 0, width, 86);
-
-  ctx.fillStyle = '#D9A760';
-  ctx.font = 'bold 12px sans-serif';
-  ctx.fillText('ANAK PANAH KOPI SALATIGA • EVALUASI DAPUR', 28, 30);
-
-  ctx.fillStyle = '#FAF5ED';
-  ctx.font = 'bold 20px sans-serif';
-  ctx.fillText(`Grafik Barang Paling Banyak Keluar (${periodLabel})`, 28, 56);
-
-  ctx.fillStyle = '#CBBBA8';
-  ctx.font = '12px sans-serif';
-  ctx.fillText(`Periode: ${formatDateID(cutoffIso)} s/d ${formatDateID(todayIso)}`, 28, 75);
-
-  const maxVal = usageRanking.length > 0 ? usageRanking[0].totalOut : 1;
-  const barStartX = 270;
-  const barMaxWidth = 490;
-
-  usageRanking.forEach((row, idx) => {
-    const y = headerHeight + idx * rowHeight;
-
-    ctx.fillStyle = idx === 0 ? '#C88A3B' : '#EFE5D8';
-    ctx.beginPath();
-    ctx.roundRect(28, y - 14, 26, 22, 6);
-    ctx.fill();
-
-    ctx.fillStyle = '#1C1512';
-    ctx.font = 'bold 12px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText(`${idx + 1}`, 41, y + 1);
-    ctx.textAlign = 'left';
-
-    ctx.fillStyle = '#1C1512';
-    ctx.font = 'bold 13px sans-serif';
-    ctx.fillText(row.name, 64, y - 1);
-
-    ctx.fillStyle = '#7A6858';
-    ctx.font = '11px monospace';
-    ctx.fillText(`${row.itemCode} • ${row.category}`, 64, y + 14);
-
-    ctx.fillStyle = '#EAE0D2';
-    ctx.beginPath();
-    ctx.roundRect(barStartX, y - 11, barMaxWidth, 18, 9);
-    ctx.fill();
-
-    const barW = Math.max(16, Math.round((row.totalOut / maxVal) * barMaxWidth));
-    ctx.fillStyle = idx === 0 ? '#C88A3B' : '#2E231E';
-    ctx.beginPath();
-    ctx.roundRect(barStartX, y - 11, barW, 18, 9);
-    ctx.fill();
-
-    ctx.fillStyle = '#1C1512';
-    ctx.font = 'bold 13px sans-serif';
-    ctx.fillText(`${row.totalOut} ${row.unit}`, barStartX + barMaxWidth + 16, y + 3);
-  });
-
-  ctx.fillStyle = '#8C7A6B';
-  ctx.font = '11px sans-serif';
-  ctx.fillText(
-    `Dicetak otomatis dari Kitchen Stock APK Salatiga • ${formatFullDayDateID(todayIso)}`,
-    28,
-    height - 16
-  );
-
-  const link = document.createElement('a');
-  link.download = `Grafik_Pemakaian_Terbanyak_APK_Salatiga_${todayIso}.png`;
-  link.href = canvas.toDataURL('image/png');
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-}
-
-// ============================================================================
-// 3. LOGO RESMI APK & HALAMAN LOGIN
-// ============================================================================
-
-function ApkLogoMark({ compact = false }) {
-  return (
-    <div className="inline-flex items-center gap-2.5 select-none">
-      <div className="flex items-center font-black tracking-tighter leading-none">
-        <span className={`${compact ? 'text-xl' : 'text-2xl'} text-[#FAF5ED]`}>APK</span>
-      </div>
-      <div
-        className={`flex flex-col font-extrabold uppercase tracking-wider leading-tight text-[#D9A760] ${
-          compact ? 'text-[8px]' : 'text-[9px]'
-        }`}
-      >
-        <span>ANAK</span>
-        <span>PANAH</span>
-        <span>KOPI</span>
-      </div>
-    </div>
+  throw new Error(
+    `Gagal memproses foto (${lastError?.message || 'Cek koneksi / kuota API key'}).`
   );
 }
 
@@ -1162,7 +591,7 @@ function LoginPage({ supabaseClient, onLoginSuccess, onDemoLoginSuccess }) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
-  // Ambil daftar semua user terbaru dari tabel `profiles` Supabase (termasuk user baru yang dibuat di Setting Akun)
+  // Ambil daftar semua user terbaru dari tabel `profiles` Supabase
   useEffect(() => {
     if (!supabaseClient) return;
     let isMounted = true;
@@ -2955,6 +2384,137 @@ function SettingAkunPage({
           }}
         />
       )}
+    </div>
+  );
+}
+
+function EditAccountAccessModal({ account, onClose, onSave }) {
+  const [name, setName] = useState(account.name);
+  const [role, setRole] = useState(account.role);
+  const [allowedMenus, setAllowedMenus] = useState(
+    account.allowedMenus || ALL_MENU_PERMISSIONS.map((m) => m.id)
+  );
+  const [canApproveAudit, setCanApproveAudit] = useState(Boolean(account.canApproveAudit));
+
+  const toggleMenu = (menuId) => {
+    if (allowedMenus.includes(menuId)) {
+      if (allowedMenus.length === 1) return;
+      setAllowedMenus(allowedMenus.filter((id) => id !== menuId));
+    } else {
+      setAllowedMenus([...allowedMenus, menuId]);
+    }
+  };
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    if (!name.trim()) return;
+    onSave({
+      ...account,
+      name: name.trim(),
+      role: role.trim() || account.role,
+      canApproveAudit,
+      allowedMenus,
+    });
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-4">
+      <form
+        onSubmit={handleSubmit}
+        className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl border border-slate-200 space-y-4 text-xs"
+      >
+        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+          <h3 className="text-sm font-extrabold text-slate-900">
+            Atur Hak Akses — {account.name}
+          </h3>
+          <button type="button" onClick={onClose} className="text-slate-400 hover:text-slate-700">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label className="block font-bold text-slate-600 mb-1">Nama User</label>
+            <input
+              type="text"
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              className="w-full px-3 py-2 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-bold"
+            />
+          </div>
+          <div>
+            <label className="block font-bold text-slate-600 mb-1">Jabatan</label>
+            <select
+              value={role}
+              onChange={(e) => setRole(e.target.value)}
+              className="w-full px-3 py-2 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-bold"
+            >
+              <option value="Admin">Admin</option>
+              <option value="Head Kitchen">Head Kitchen</option>
+              <option value="Kapten Kitchen">Kapten Kitchen</option>
+              <option value="Senior Kitchen">Senior Kitchen</option>
+              <option value="Junior Kitchen">Junior Kitchen</option>
+              <option value="Cook Helper">Cook Helper</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="p-3.5 rounded-xl bg-[#FAF6F0] border border-[#E5D7C4] space-y-2.5">
+          <p className="font-extrabold text-[#1C1512]">Menu yang Bisa Diakses:</p>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+            {ALL_MENU_PERMISSIONS.map((menu) => {
+              const checked = allowedMenus.includes(menu.id);
+              return (
+                <label
+                  key={menu.id}
+                  className={`flex items-center gap-2 px-2.5 py-2 rounded-lg border cursor-pointer font-bold ${
+                    checked
+                      ? 'bg-[#1C1512] text-[#FAF5ED] border-[#1C1512]'
+                      : 'bg-white text-[#5C4B3E] border-[#DFD2C0]'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() => toggleMenu(menu.id)}
+                    className="w-3.5 h-3.5 rounded"
+                  />
+                  <span>{menu.label}</span>
+                </label>
+              );
+            })}
+          </div>
+
+          <label className="flex items-start gap-2 pt-1 font-bold text-[#4A3B31] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={canApproveAudit}
+              onChange={(e) => setCanApproveAudit(e.target.checked)}
+              className="w-4 h-4 mt-0.5 rounded border-slate-300"
+            />
+            <span>
+              Izinkan Konfirmasi Penyesuaian Stok (Evaluasi Mingguan), Reversal & Kunci Stock Opname
+            </span>
+          </label>
+        </div>
+
+        <div className="flex justify-end gap-2 pt-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 rounded-xl border border-slate-200 font-semibold text-slate-600"
+          >
+            Batal
+          </button>
+          <button
+            type="submit"
+            className="px-4 py-2 rounded-xl bg-[#1C1512] text-[#FAF5ED] font-extrabold"
+          >
+            Simpan Perubahan Akses
+          </button>
+        </div>
+      </form>
     </div>
   );
 }
@@ -6757,4 +6317,530 @@ function ConfirmDialog({
       </div>
     </div>
   );
-                           }
+}
+
+// ============================================================================
+// 14. LOGO BRANDING & HELPER UTILITAS TANGGAL / STOK / EXPORT
+// ============================================================================
+
+function ApkLogoMark({ compact = false }) {
+  return (
+    <div
+      className={`inline-flex items-center gap-2 bg-[#2A201B] border border-[#4A382D] rounded-xl ${
+        compact ? 'px-2.5 py-1.5' : 'px-3 py-1.5'
+      }`}
+    >
+      <span
+        className={`font-black tracking-tighter text-white ${
+          compact ? 'text-lg' : 'text-xl'
+        }`}
+      >
+        APK
+      </span>
+      <div className="flex flex-col text-[8px] font-extrabold uppercase leading-tight text-[#D9A760]">
+        <span>ANAK</span>
+        <span>PANAH</span>
+        <span>KOPI</span>
+      </div>
+    </div>
+  );
+}
+
+const BULAN_PENDEK = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'Mei',
+  'Jun',
+  'Jul',
+  'Agu',
+  'Sep',
+  'Okt',
+  'Nov',
+  'Des',
+];
+
+const BULAN_PANJANG = [
+  'Januari',
+  'Februari',
+  'Maret',
+  'April',
+  'Mei',
+  'Juni',
+  'Juli',
+  'Agustus',
+  'September',
+  'Oktober',
+  'November',
+  'Desember',
+];
+
+const HARI_ID = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+
+function parseIsoParts(iso) {
+  if (!iso) return null;
+  const clean = String(iso).slice(0, 10);
+  const parts = clean.split('-').map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return null;
+  return { y: parts[0], m: parts[1], d: parts[2] };
+}
+
+function toIsoString(dateObj) {
+  const y = dateObj.getFullYear();
+  const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+  const d = String(dateObj.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function formatDateID(iso) {
+  const p = parseIsoParts(iso);
+  if (!p) return '-';
+  return `${String(p.d).padStart(2, '0')} ${BULAN_PENDEK[p.m - 1] || ''} ${p.y}`;
+}
+
+function formatDateSlash(iso) {
+  const p = parseIsoParts(iso);
+  if (!p) return '-';
+  return `${String(p.d).padStart(2, '0')}/${String(p.m).padStart(2, '0')}`;
+}
+
+function formatFullDayDateID(iso) {
+  const p = parseIsoParts(iso);
+  if (!p) return '-';
+  const dt = new Date(p.y, p.m - 1, p.d);
+  const dayName = HARI_ID[dt.getDay()] || '';
+  return `${dayName}, ${String(p.d).padStart(2, '0')} ${BULAN_PANJANG[p.m - 1] || ''} ${p.y}`;
+}
+
+function formatMonthYearID(iso) {
+  const p = parseIsoParts(iso);
+  if (!p) return '-';
+  return `${BULAN_PANJANG[p.m - 1] || ''} ${p.y}`;
+}
+
+function getOffsetDateIso(offsetDays) {
+  const dt = new Date();
+  dt.setDate(dt.getDate() + offsetDays);
+  return toIsoString(dt);
+}
+
+function getStartOfMonthIso() {
+  const dt = new Date();
+  return toIsoString(new Date(dt.getFullYear(), dt.getMonth(), 1));
+}
+
+function getEndOfMonthIso() {
+  const dt = new Date();
+  return toIsoString(new Date(dt.getFullYear(), dt.getMonth() + 1, 0));
+}
+
+function getDateRangeList(startIso, endIso) {
+  const s = parseIsoParts(startIso);
+  const e = parseIsoParts(endIso);
+  if (!s || !e) return [getTodayIso()];
+
+  let cur = new Date(s.y, s.m - 1, s.d);
+  const end = new Date(e.y, e.m - 1, e.d);
+  if (cur > end) {
+    return [toIsoString(end)];
+  }
+
+  const list = [];
+  let guard = 0;
+  while (cur <= end && guard < 62) {
+    list.push(toIsoString(cur));
+    cur.setDate(cur.getDate() + 1);
+    guard += 1;
+  }
+  return list.length > 0 ? list : [getTodayIso()];
+}
+
+function getPeriodRange(mode) {
+  const now = new Date();
+  const todayIso = toIsoString(now);
+
+  if (mode === 'yesterday') {
+    const yest = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    const yestIso = toIsoString(yest);
+    return { startIso: yestIso, endIso: yestIso, label: 'Kemarin' };
+  }
+
+  if (mode === 'this_week') {
+    const dayOfWeek = (now.getDay() + 6) % 7; // Senin = 0
+    const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - dayOfWeek);
+    return { startIso: toIsoString(monday), endIso: todayIso, label: 'Minggu Ini' };
+  }
+
+  if (mode === 'last_week') {
+    const dayOfWeek = (now.getDay() + 6) % 7;
+    const thisMonday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - dayOfWeek);
+    const lastMonday = new Date(
+      thisMonday.getFullYear(),
+      thisMonday.getMonth(),
+      thisMonday.getDate() - 7
+    );
+    const lastSunday = new Date(
+      thisMonday.getFullYear(),
+      thisMonday.getMonth(),
+      thisMonday.getDate() - 1
+    );
+    return {
+      startIso: toIsoString(lastMonday),
+      endIso: toIsoString(lastSunday),
+      label: 'Minggu Lalu',
+    };
+  }
+
+  if (mode === 'this_month') {
+    const first = new Date(now.getFullYear(), now.getMonth(), 1);
+    return { startIso: toIsoString(first), endIso: todayIso, label: 'Bulan Ini' };
+  }
+
+  if (mode === 'last_month') {
+    const firstLast = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    const endLast = new Date(now.getFullYear(), now.getMonth(), 0);
+    return {
+      startIso: toIsoString(firstLast),
+      endIso: toIsoString(endLast),
+      label: 'Bulan Lalu',
+    };
+  }
+
+  return { startIso: todayIso, endIso: todayIso, label: 'Hari Ini' };
+}
+
+function getStockStatus(item) {
+  const stock = Number(item.stock || 0);
+  const min = Number(item.minStock || 0);
+  if (stock <= 0) {
+    return {
+      label: 'Habis',
+      badgeClass: 'bg-rose-50 text-rose-700 border-rose-200',
+    };
+  }
+  if (stock <= min) {
+    return {
+      label: 'Menipis',
+      badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
+    };
+  }
+  return {
+    label: 'Aman',
+    badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  };
+}
+
+function findBestMatchingStockItem(items, scannedCode, scannedName) {
+  const cleanCode = String(scannedCode || '')
+    .trim()
+    .toUpperCase();
+  if (cleanCode) {
+    const exactCode = items.find(
+      (it) => String(it.itemCode || '').trim().toUpperCase() === cleanCode
+    );
+    if (exactCode) return exactCode;
+  }
+
+  const normalize = (str) =>
+    String(str || '')
+      .toUpperCase()
+      .replace(/[^A-Z0-9\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const target = normalize(scannedName);
+  if (!target) return null;
+
+  const exactName = items.find((it) => normalize(it.name) === target);
+  if (exactName) return exactName;
+
+  const partialName = items.find((it) => {
+    const candidate = normalize(it.name);
+    return candidate.includes(target) || target.includes(candidate);
+  });
+  if (partialName) return partialName;
+
+  const targetTokens = target.split(' ').filter((w) => w.length > 2);
+  if (targetTokens.length === 0) return null;
+
+  let bestItem = null;
+  let bestScore = 0;
+  items.forEach((it) => {
+    const candTokens = normalize(it.name).split(' ');
+    const overlap = targetTokens.filter((tok) => candTokens.includes(tok)).length;
+    const score = overlap / Math.max(targetTokens.length, candTokens.length);
+    if (score > bestScore && score >= 0.5) {
+      bestScore = score;
+      bestItem = it;
+    }
+  });
+
+  return bestItem;
+}
+
+function buildDailyLedgerForItem(item, transactions, dateList) {
+  const firstDate = dateList[0] || getTodayIso();
+  const activeTrx = transactions.filter((t) => t.itemId === item.id && !t.isReversed);
+
+  const deltaFromStart = activeTrx
+    .filter((t) => t.date >= firstDate)
+    .reduce((sum, t) => sum + Number(t.signedQty || 0), 0);
+
+  let runningStock = Number((Number(item.stock || 0) - deltaFromStart).toFixed(2));
+
+  return dateList.map((d) => {
+    const dayTrx = activeTrx.filter((t) => t.date === d);
+    const inQty = Number(
+      dayTrx
+        .filter((t) => t.type === 'MASUK')
+        .reduce((s, t) => s + Number(t.qty || 0), 0)
+        .toFixed(2)
+    );
+    const outQty = Number(
+      dayTrx
+        .filter((t) => t.type === 'PEMAKAIAN')
+        .reduce((s, t) => s + Number(t.qty || 0), 0)
+        .toFixed(2)
+    );
+    const adjQty = Number(
+      dayTrx
+        .filter((t) => t.type !== 'MASUK' && t.type !== 'PEMAKAIAN')
+        .reduce((s, t) => s + Number(t.signedQty || 0), 0)
+        .toFixed(2)
+    );
+
+    const open = runningStock;
+    const end = Number((open + inQty - outQty + adjQty).toFixed(2));
+    runningStock = end;
+
+    return { date: d, open, inQty, outQty, end };
+  });
+}
+
+function triggerBlobDownload(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function downloadApkSalatigaExcel({
+  filename,
+  headerTitle,
+  rightGroupTitle,
+  rightColumns,
+  dateList,
+  rows,
+}) {
+  const totalCols = 2 + dateList.length * 4 + rightColumns.length;
+  const dateHeaders = dateList
+    .map(
+      (d) =>
+        `<th colspan="4" style="background:#6aa84f;border:1px solid #444;padding:4px;">${formatDateSlash(
+          d
+        )}</th>`
+    )
+    .join('');
+
+  const subHeaders = dateList
+    .map(
+      () => `
+      <th style="background:#ffff00;border:1px solid #444;padding:4px;">OPEN</th>
+      <th style="background:#ffff00;border:1px solid #444;padding:4px;">IN</th>
+      <th style="background:#ffff00;border:1px solid #444;padding:4px;">OUT</th>
+      <th style="background:#ffff00;border:1px solid #444;padding:4px;">END</th>`
+    )
+    .join('');
+
+  const rightSubHeaders = rightColumns
+    .map(
+      (c) =>
+        `<th style="background:#ffff00;border:1px solid #444;padding:4px;">${c}</th>`
+    )
+    .join('');
+
+  const bodyRows = rows
+    .map((r, idx) => {
+      const bg = idx % 2 === 0 ? '#d9e1f2' : '#e2efda';
+      const ledgerCells = r.dailyLedger
+        .map(
+          (dl) => `
+          <td style="border:1px solid #444;padding:4px;text-align:center;">${dl.open}</td>
+          <td style="border:1px solid #444;padding:4px;text-align:center;">${
+            dl.inQty > 0 ? dl.inQty : ''
+          }</td>
+          <td style="border:1px solid #444;padding:4px;text-align:center;">${
+            dl.outQty > 0 ? dl.outQty : ''
+          }</td>
+          <td style="border:1px solid #444;padding:4px;text-align:center;font-weight:bold;">${
+            dl.end
+          }</td>`
+        )
+        .join('');
+
+      const rightCellsHtml = r.rightCells
+        .map(
+          (c) =>
+            `<td style="border:1px solid #444;padding:4px;text-align:${
+              c.align || 'center'
+            };${c.bold ? 'font-weight:bold;' : ''}">${c.value}</td>`
+        )
+        .join('');
+
+      return `
+        <tr style="background:${bg};">
+          <td style="border:1px solid #444;padding:4px;font-weight:bold;">${String(
+            r.itemName || ''
+          ).toUpperCase()}</td>
+          <td style="border:1px solid #444;padding:4px;text-align:center;">${r.unit}</td>
+          ${ledgerCells}
+          ${rightCellsHtml}
+        </tr>`;
+    })
+    .join('');
+
+  const html = `
+    <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel">
+      <head><meta charset="UTF-8" /></head>
+      <body>
+        <table style="border-collapse:collapse;font-family:Arial,sans-serif;font-size:11px;">
+          <tr>
+            <th style="background:#a6a6a6;border:1px solid #444;padding:5px;text-align:left;">${headerTitle}</th>
+            <th colspan="${
+              totalCols - 1
+            }" style="background:#f2f2f2;border:1px solid #444;padding:5px;text-align:left;">
+              TANGGAL: ${formatDateSlash(dateList[0])} s/d ${formatDateSlash(
+    dateList[dateList.length - 1]
+  )}
+            </th>
+          </tr>
+          <tr>
+            <th style="background:#d9d9d9;border:1px solid #444;padding:4px;text-align:left;">TANGGAL</th>
+            <th style="background:#d9d9d9;border:1px solid #444;padding:4px;"></th>
+            ${dateHeaders}
+            <th colspan="${
+              rightColumns.length
+            }" style="background:#6aa84f;border:1px solid #444;padding:4px;">${rightGroupTitle}</th>
+          </tr>
+          <tr>
+            <th style="background:#ffff00;border:1px solid #444;padding:4px;">ITEM</th>
+            <th style="background:#ffff00;border:1px solid #444;padding:4px;">QTY</th>
+            ${subHeaders}
+            ${rightSubHeaders}
+          </tr>
+          ${bodyRows}
+        </table>
+      </body>
+    </html>`;
+
+  const blob = new Blob([html], { type: 'application/vnd.ms-excel;charset=utf-8;' });
+  triggerBlobDownload(blob, filename || 'Laporan_APK_Salatiga.xls');
+}
+
+function downloadUsageChartExcel({ usageRanking, periodLabel, cutoffIso, todayIso }) {
+  const rowsHtml = usageRanking
+    .map(
+      (r, idx) => `
+      <tr>
+        <td style="border:1px solid #444;padding:4px;text-align:center;">${idx + 1}</td>
+        <td style="border:1px solid #444;padding:4px;">${r.itemCode}</td>
+        <td style="border:1px solid #444;padding:4px;font-weight:bold;">${r.name}</td>
+        <td style="border:1px solid #444;padding:4px;text-align:center;">${r.category}</td>
+        <td style="border:1px solid #444;padding:4px;text-align:right;font-weight:bold;">${
+          r.totalOut
+        }</td>
+        <td style="border:1px solid #444;padding:4px;text-align:center;">${r.unit}</td>
+        <td style="border:1px solid #444;padding:4px;text-align:center;">${r.trxCount}x</td>
+      </tr>`
+    )
+    .join('');
+
+  const html = `
+    <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel">
+      <head><meta charset="UTF-8" /></head>
+      <body>
+        <table style="border-collapse:collapse;font-family:Arial,sans-serif;font-size:11px;">
+          <tr>
+            <th colspan="7" style="background:#1C1512;color:#FAF5ED;padding:6px;text-align:left;">
+              GRAFIK PEMAKAIAN BAHAN DAPUR — APK SALATIGA (${periodLabel})
+            </th>
+          </tr>
+          <tr>
+            <td colspan="7" style="padding:4px;">Periode: ${formatDateID(
+              cutoffIso
+            )} s/d ${formatDateID(todayIso)}</td>
+          </tr>
+          <tr style="background:#ffff00;">
+            <th style="border:1px solid #444;padding:4px;">No</th>
+            <th style="border:1px solid #444;padding:4px;">Kode</th>
+            <th style="border:1px solid #444;padding:4px;">Nama Barang</th>
+            <th style="border:1px solid #444;padding:4px;">Kategori</th>
+            <th style="border:1px solid #444;padding:4px;">Total Keluar</th>
+            <th style="border:1px solid #444;padding:4px;">Satuan</th>
+            <th style="border:1px solid #444;padding:4px;">Frekuensi</th>
+          </tr>
+          ${rowsHtml}
+        </table>
+      </body>
+    </html>`;
+
+  const blob = new Blob([html], { type: 'application/vnd.ms-excel;charset=utf-8;' });
+  triggerBlobDownload(blob, `Grafik_Pemakaian_APK_Salatiga_${todayIso}.xls`);
+}
+
+function downloadUsageChartImage({ usageRanking, periodLabel, cutoffIso, todayIso }) {
+  const topList = usageRanking.slice(0, 15);
+  const width = 900;
+  const height = 140 + topList.length * 42;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  ctx.fillStyle = '#FAF6F0';
+  ctx.fillRect(0, 0, width, height);
+
+  ctx.fillStyle = '#1C1512';
+  ctx.fillRect(0, 0, width, 84);
+
+  ctx.fillStyle = '#D9A760';
+  ctx.font = 'bold 12px sans-serif';
+  ctx.fillText('ANAK PANAH KOPI SALATIGA • KITCHEN INVENTORY', 28, 30);
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = 'bold 20px sans-serif';
+  ctx.fillText(`Grafik Barang Paling Banyak Keluar — ${periodLabel}`, 28, 56);
+
+  ctx.fillStyle = '#CBBBA8';
+  ctx.font = '12px sans-serif';
+  ctx.fillText(`${formatDateID(cutoffIso)} s/d ${formatDateID(todayIso)}`, 28, 74);
+
+  const maxVal = topList[0]?.totalOut || 1;
+  topList.forEach((item, idx) => {
+    const y = 114 + idx * 42;
+    ctx.fillStyle = '#1C1512';
+    ctx.font = 'bold 13px sans-serif';
+    ctx.fillText(`${idx + 1}. ${item.name}`, 28, y);
+
+    const barMaxW = 460;
+    const barW = Math.max(12, Math.round((item.totalOut / maxVal) * barMaxW));
+    ctx.fillStyle = idx === 0 ? '#C88A3B' : '#2E231E';
+    ctx.fillRect(300, y - 13, barW, 18);
+
+    ctx.fillStyle = '#1C1512';
+    ctx.font = 'bold 13px sans-serif';
+    ctx.fillText(`${item.totalOut} ${item.unit}`, 300 + barW + 12, y);
+  });
+
+  canvas.toBlob((blob) => {
+    if (blob) {
+      triggerBlobDownload(blob, `Grafik_Pemakaian_APK_Salatiga_${todayIso}.png`);
+    }
+  }, 'image/png');
+      }
