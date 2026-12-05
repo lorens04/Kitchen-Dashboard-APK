@@ -48,7 +48,7 @@ const HARDCODED_SUPABASE_ANON_KEY = 'sb_publishable_yRbMPRJ9dpqfdJw1TLRrtQ_vGvhm
 // Opsional: Tempel Gemini API Key gratis (dari https://aistudio.google.com/apikey)
 // agar fitur Scan Foto Otomatis (Daftar Stok, Barang Masuk, Pemakaian Shift) langsung aktif
 // di localhost maupun setelah online di Vercel/Netlify:
-const HARDCODED_GEMINI_API_KEY = 'AQ.Ab8RN6KeEoAENT4lqh646-yM8-5WIqMPEpPy3RHoienvceIU5A';
+const HARDCODED_GEMINI_API_KEY = 'AQ.Ab8RN6IejLMrTE84C8huIYp9H4AN6_a_WFTymgnXRHodriC3lA';
 
 const getEnvVar = (key) => {
   try {
