@@ -44,7 +44,7 @@ const HARDCODED_SUPABASE_URL = 'https://nvispglwegtipoudgsck.supabase.co';
 const HARDCODED_SUPABASE_ANON_KEY = 'sb_publishable_yRbMPRJ9dpqfdJw1TLRrtQ_vGvhmBgV';
 
 // Tempel API Key AI gratis di sini (mendukung Groq "gsk_...", OpenRouter "sk-or-...", atau Google Gemini "AIzaSy..."):
-const HARDCODED_GEMINI_API_KEY = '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';
+const HARDCODED_GEMINI_API_KEY = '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';
 
 const getEnvVar = (key) => {
   try {
@@ -582,32 +582,50 @@ async function scanImageWithGemini(dataUrl, promptText, responseSchema = null) {
 
   // Fallback langsung untuk OpenRouter (sk-or-...) di localhost
   if (apiKey.startsWith('sk-or-')) {
-    const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model: 'qwen/qwen2.5-vl-72b-instruct:free',
-        temperature: 0.1,
-        messages: [
-          {
-            role: 'user',
-            content: [
-              { type: 'text', text: `${promptText}\n\nWAJIB balas hanya dengan JSON valid.` },
-              { type: 'image_url', image_url: { url: dataUrl } },
-            ],
-          },
-        ],
-      }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data?.error?.message || `OpenRouter HTTP ${res.status}`);
+    const orModels = [
+      'google/gemma-3-27b-it:free',
+      'google/gemma-3-12b-it:free',
+      'meta-llama/llama-3.2-11b-vision-instruct:free',
+      'qwen/qwen2.5-vl-72b-instruct:free',
+      'openrouter/free',
+    ];
+    let lastOrErr = 'Gagal memanggil OpenRouter';
+
+    for (const model of orModels) {
+      const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+          'HTTP-Referer': window.location.origin,
+          'X-Title': 'Kitchen Stock APK Salatiga',
+        },
+        body: JSON.stringify({
+          model,
+          temperature: 0.1,
+          messages: [
+            {
+              role: 'user',
+              content: [
+                {
+                  type: 'text',
+                  text: `${promptText}\n\nWAJIB balas HANYA dengan JSON valid tanpa markdown.`,
+                },
+                { type: 'image_url', image_url: { url: dataUrl } },
+              ],
+            },
+          ],
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        const rawText = data?.choices?.[0]?.message?.content || '{}';
+        const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+        return JSON.parse(jsonMatch ? jsonMatch[0] : rawText.replace(/```json|```/g, '').trim());
+      }
+      lastOrErr = `[${model}] ${data?.error?.message || `HTTP ${res.status}`}`;
     }
-    const rawText = data?.choices?.[0]?.message?.content || '{}';
-    return JSON.parse(rawText.replace(/```json|```/g, '').trim());
+    throw new Error(lastOrErr);
   }
 
   const isVertexExpressKey = apiKey.startsWith('AQ.');
@@ -6225,12 +6243,15 @@ function ImageCropModal({ imageSrc, onCancel, onConfirmCrop }) {
     const sw = (cropBox.width / 100) * natW;
     const sh = (cropBox.height / 100) * natH;
 
+    // Batasi resolusi maksimal 1280px agar payload tidak ditolak Vercel (413) & cepat diproses AI
+    const maxDim = 1280;
+    const scale = Math.min(1, maxDim / Math.max(sw, sh));
     const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(sw));
-    canvas.height = Math.max(1, Math.round(sh));
+    canvas.width = Math.max(1, Math.round(sw * scale));
+    canvas.height = Math.max(1, Math.round(sh * scale));
     const ctx = canvas.getContext('2d');
     ctx.drawImage(img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
-    onConfirmCrop(canvas.toDataURL('image/jpeg', 0.92));
+    onConfirmCrop(canvas.toDataURL('image/jpeg', 0.85));
   };
 
   return (
@@ -6937,4 +6958,4 @@ function downloadUsageChartImage({ usageRanking, periodLabel, cutoffIso, todayIs
       triggerBlobDownload(blob, `Grafik_Pemakaian_APK_Salatiga_${todayIso}.png`);
     }
   }, 'image/png');
-          }
+         }
