@@ -68,9 +68,11 @@ export default async function handler(req, res) {
     // 2. JIKA MENGGUNAKAN OPENROUTER API KEY (sk-or-...)
     if (apiKey.startsWith('sk-or-')) {
       const orModels = [
-        'qwen/qwen2.5-vl-72b-instruct:free',
-        'google/gemini-2.0-flash-exp:free',
+        'google/gemma-3-27b-it:free',
+        'google/gemma-3-12b-it:free',
         'meta-llama/llama-3.2-11b-vision-instruct:free',
+        'qwen/qwen2.5-vl-72b-instruct:free',
+        'openrouter/free',
       ];
       let lastOrErr = 'Gagal memanggil OpenRouter Vision API';
 
@@ -80,6 +82,8 @@ export default async function handler(req, res) {
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${apiKey}`,
+            'HTTP-Referer': 'https://kitchen-dashboard-apk.vercel.app',
+            'X-Title': 'Kitchen Stock APK Salatiga',
           },
           body: JSON.stringify({
             model,
@@ -88,7 +92,10 @@ export default async function handler(req, res) {
               {
                 role: 'user',
                 content: [
-                  { type: 'text', text: `${promptText}\n\nWAJIB balas hanya dengan JSON valid tanpa markdown.` },
+                  {
+                    type: 'text',
+                    text: `${promptText}\n\nWAJIB balas HANYA dengan JSON valid tanpa teks pembuka/penutup atau markdown.`,
+                  },
                   { type: 'image_url', image_url: { url: dataUri } },
                 ],
               },
@@ -103,7 +110,7 @@ export default async function handler(req, res) {
             candidates: [{ content: { parts: [{ text: contentText }] } }],
           });
         }
-        lastOrErr = data?.error?.message || `OpenRouter HTTP ${orRes.status}`;
+        lastOrErr = `[${model}] ${data?.error?.message || `OpenRouter HTTP ${orRes.status}`}`;
       }
       return res.status(502).json({ error: lastOrErr });
     }
