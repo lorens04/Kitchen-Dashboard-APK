@@ -119,10 +119,13 @@ export default async function handler(req, res) {
     const isVertexExpressKey = apiKey.startsWith('AQ.');
     const endpoints = isVertexExpressKey
       ? [
+          `https://aiplatform.googleapis.com/v1beta1/publishers/google/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
+            apiKey
+          )}`,
           `https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
             apiKey
           )}`,
-          `https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.0-flash-001:generateContent?key=${encodeURIComponent(
+          `https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash-lite:generateContent?key=${encodeURIComponent(
             apiKey
           )}`,
         ]
@@ -130,6 +133,11 @@ export default async function handler(req, res) {
           `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent`,
           `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent`,
         ];
+
+    // Vertex AI Express lebih stabil menggunakan responseMimeType JSON standar tanpa schema kompleks
+    const cleanGenConfig = isVertexExpressKey
+      ? { responseMimeType: 'application/json', temperature: 0.1 }
+      : generationConfig || { responseMimeType: 'application/json' };
 
     const payload = {
       contents: [
@@ -146,10 +154,10 @@ export default async function handler(req, res) {
           ],
         },
       ],
-      generationConfig: generationConfig || { responseMimeType: 'application/json' },
+      generationConfig: cleanGenConfig,
     };
 
-    let lastErrMsg = 'Gagal memanggil API Gemini';
+    let lastErrMsg = 'Gagal memanggil API Gemini / Vertex AI';
     for (const url of endpoints) {
       const headers = { 'Content-Type': 'application/json' };
       if (!url.includes('?key=')) {
