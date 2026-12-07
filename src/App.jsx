@@ -456,49 +456,9 @@ const APK_SALATIGA_SEED_CATALOG = [
   { itemCode: 'RF-DRY-MOZ-020', name: 'MOZZARELA @20G', category: 'Basah', unit: 'pcs', minStock: 15 },
   { itemCode: 'RF-DRY-KJS-001', name: 'KEJU SLICE', category: 'Basah', unit: 'pcs', minStock: 15 },
   { itemCode: 'SC-BLG-KTC-001', name: 'SAUCE BOLOGNAISE', category: 'Basah', unit: 'pcs', minStock: 10 },
-  { itemCode: 'SC-TLR-ASN-001', name: 'SAUCE TELUR ASIN', category: 'Basah', unit: 'pcs', minStock: 10 },
-  { itemCode: 'PF-BEF-SUP-001', name: 'SUP IGA', category: 'Basah', unit: 'pcs', minStock: 8 },
-  { itemCode: 'BK-TST-WHT-001', name: 'TOAST WHITE', category: 'Kering', unit: 'slice', minStock: 15 },
-  { itemCode: 'BK-TST-SND-001', name: 'TOAST SENDWITCH', category: 'Kering', unit: 'slice', minStock: 15 },
-  { itemCode: 'BK-TRT-CRN-001', name: 'TORTILA CORN', category: 'Kering', unit: 'pack', minStock: 8 },
-  { itemCode: 'D-PST-SPG-001', name: 'SPAGETTIE', category: 'Kering', unit: 'pcs', minStock: 10 },
-  { itemCode: 'D-PST-PNE-001', name: 'PENNE', category: 'Kering', unit: 'pcs', minStock: 10 },
-  { itemCode: 'BK-PZA-CRN-001', name: 'PIZZA CARNIVORE', category: 'Basah', unit: 'loyang', minStock: 5 },
-  { itemCode: 'BK-PZA-MRG-001', name: 'PIZZA MARGARETA', category: 'Basah', unit: 'loyang', minStock: 5 },
-  { itemCode: 'PF-SMK-BEF-001', name: 'SMOOKED BEEF', category: 'Basah', unit: 'pack', minStock: 8 },
-  { itemCode: 'PF-SOS-BEF-500', name: 'SOSIS BEEF @500G', category: 'Basah', unit: 'pcs', minStock: 8 },
-  { itemCode: 'PF-SOS-BEF-1000', name: 'SOSIS BEEF @1000G', category: 'Basah', unit: 'pcs', minStock: 8 },
-  { itemCode: 'SC-BRW-BTR-001', name: 'SAUCE BROWN BUTTER', category: 'Basah', unit: 'pack', minStock: 8 },
-  { itemCode: 'TP-CRM-ONI-001', name: 'CARAMELIZE ONION', category: 'Basah', unit: 'pack', minStock: 8 },
-  { itemCode: 'BM-MIX-NSG-001', name: 'MIX NASGOR', category: 'Basah', unit: 'pack', minStock: 8 },
-  { itemCode: 'SC-BBQ-WNG-001', name: 'SAUCE BBQ WING', category: 'Basah', unit: 'pack', minStock: 8 },
-  { itemCode: 'SC-KRE-KTC-001', name: 'SAUCE KARE', category: 'Basah', unit: 'pack', minStock: 8 },
-  { itemCode: 'SC-CHS-KTC-001', name: 'SAUCE CHEESE', category: 'Basah', unit: 'pack', minStock: 8 },
-  { itemCode: 'PS-STO-BTW-001', name: 'PASTE SOTO BETAWI', category: 'Basah', unit: 'pack', minStock: 6 },
-  { itemCode: 'TP-MIX-KTC-001', name: 'TEPUNG MIX', category: 'Kering', unit: 'pack', minStock: 8 },
-  { itemCode: 'BM-MDU-KTC-001', name: 'MADU', category: 'Basah', unit: 'pack', minStock: 5 },
-  { itemCode: 'SC-BCH-KTC-001', name: 'SAUCE BECHAMEL', category: 'Basah', unit: 'pack', minStock: 6 },
-  { itemCode: 'TP-KSR-KTC-001', name: 'TEPUNG KASAR', category: 'Kering', unit: 'pack', minStock: 8 },
-  { itemCode: 'BH-BRS-KTC-001', name: 'BERAS', category: 'Kering', unit: 'kg', minStock: 15 },
-  { itemCode: 'DR-CKG-CRM-001', name: 'COOKING CREAM', category: 'Basah', unit: 'btl', minStock: 6 },
-  { itemCode: 'BM-MIX-CHL-001', name: 'MIX CHILLI', category: 'Kering', unit: 'pack', minStock: 6 },
-  { itemCode: 'BM-GRM-NGH-001', name: 'GARAM NGOHYONG', category: 'Kering', unit: 'pack', minStock: 5 },
-  { itemCode: 'BM-MIX-NGH-001', name: 'MIX NGOHIYONG', category: 'Kering', unit: 'pack', minStock: 5 },
-  { itemCode: 'SN-CML-KTC-001', name: 'CIMOL', category: 'Basah', unit: 'pcs', minStock: 15 },
-  { itemCode: 'SN-CRG-KTC-001', name: 'CIRENG', category: 'Basah', unit: 'pcs', minStock: 15 },
-  { itemCode: 'SN-STG-KTC-001', name: 'SOTONG', category: 'Basah', unit: 'pcs', minStock: 15 },
-  { itemCode: 'SN-GYZ-KTC-001', name: 'GYOZA', category: 'Basah', unit: 'pcs', minStock: 15 },
 ];
 
-function getTodayIso() {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
-// Loader otomatis Tesseract.js (OCR Lokal 100% Gratis tanpa API Key sebagai cadangan)
+// Loader otomatis Tesseract.js (OCR Lokal 100% Gratis tanpa API Key)
 let tesseractLoaderPromise = null;
 function loadTesseractOcr() {
   if (typeof window !== 'undefined' && window.Tesseract) {
@@ -507,26 +467,73 @@ function loadTesseractOcr() {
   if (!tesseractLoaderPromise) {
     tesseractLoaderPromise = new Promise((resolve, reject) => {
       const script = document.createElement('script');
-      script.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+      script.src = 'https://unpkg.com/tesseract.js@5.1.1/dist/tesseract.min.js';
       script.async = true;
-      script.onload = () => resolve(window.Tesseract);
-      script.onerror = () => reject(new Error('Gagal memuat mesin OCR lokal'));
+      script.crossOrigin = 'anonymous';
+      script.onload = () => {
+        if (window.Tesseract) resolve(window.Tesseract);
+        else reject(new Error('Library OCR tidak terinisialisasi'));
+      };
+      script.onerror = () => {
+        tesseractLoaderPromise = null;
+        reject(new Error('Gagal mengunduh mesin OCR lokal. Periksa koneksi internet Anda.'));
+      };
       document.head.appendChild(script);
     });
   }
   return tesseractLoaderPromise;
 }
 
+// Tingkatkan kontras & ketajaman gambar sebelum dibaca OCR agar tulisan struk/kertas terbaca jelas
+function preprocessImageForOcr(dataUrl) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const scale = Math.max(1, Math.min(2.2, 1600 / Math.max(img.width, img.height)));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(img.width * scale);
+      canvas.height = Math.round(img.height * scale);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        resolve(dataUrl);
+        return;
+      }
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+      const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const d = imgData.data;
+      const contrast = 1.35;
+      for (let i = 0; i < d.length; i += 4) {
+        const gray = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+        const adj = Math.max(0, Math.min(255, (gray - 128) * contrast + 128));
+        d[i] = adj;
+        d[i + 1] = adj;
+        d[i + 2] = adj;
+      }
+      ctx.putImageData(imgData, 0, 0);
+      resolve(canvas.toDataURL('image/png'));
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
+
 async function runLocalOcrFallback(dataUrl, promptText) {
   const Tesseract = await loadTesseractOcr();
-  const result = await Tesseract.recognize(dataUrl, 'eng+ind');
+  const enhancedDataUrl = await preprocessImageForOcr(dataUrl);
+  const result = await Tesseract.recognize(enhancedDataUrl, 'eng');
   const rawText = result?.data?.text || '';
   const lines = rawText
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter((l) => l.length > 2);
 
-  // Deteksi mode dari promptText:
+  if (lines.length === 0) {
+    throw new Error('Tidak ada teks yang terbaca pada foto. Coba potong (crop) lebih dekat ke area tabel.');
+  }
+
   // 1) Mode Katalog Daftar Stok
   if (promptText.includes('"items"')) {
     const items = [];
@@ -561,35 +568,30 @@ async function runLocalOcrFallback(dataUrl, promptText) {
   const refRegex = /- Kode:\s*"([^"]*)",\s*Nama:\s*"([^"]*)"/g;
   let m;
   while ((m = refRegex.exec(promptText)) !== null) {
-    catalogRefs.push({ itemCode: m[1], name: m[2] });
+    catalogRefs.push({ id: m[1], itemCode: m[1], name: m[2] });
   }
 
   const matchedRows = [];
   lines.forEach((line) => {
     const upperLine = line.toUpperCase();
-    for (const ref of catalogRefs) {
-      const refName = ref.name.toUpperCase();
-      const firstWord = refName.split(' ')[0];
-      if (
-        (ref.itemCode && upperLine.includes(ref.itemCode.toUpperCase())) ||
-        upperLine.includes(refName) ||
-        (firstWord.length >= 4 && upperLine.includes(firstWord))
-      ) {
-        // Ambil angka terakhir pada baris tersebut sebagai qty / total
-        const nums = line.match(/\b\d+(?:[.,]\d+)?\b/g);
-        const qty = nums && nums.length > 0 ? Number(nums[nums.length - 1].replace(',', '.')) : 1;
-        if (qty > 0 && !matchedRows.some((r) => r.itemCode === ref.itemCode)) {
-          matchedRows.push({
-            itemCode: ref.itemCode,
-            name: ref.name,
-            qty,
-            tallyCount: qty,
-            writtenTotal: qty,
-            finalQty: qty,
-          });
-        }
-        break;
-      }
+    const textOnly = upperLine.replace(/[0-9|[\](){}_+=:;,.!?/\\-]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const matchedItem = findBestMatchingStockItem(catalogRefs, upperLine, textOnly);
+
+    if (matchedItem && !matchedRows.some((r) => r.itemCode === matchedItem.itemCode)) {
+      const nums = line.match(/\b\d+(?:[.,]\d+)?\b/g);
+      const validNums = (nums || [])
+        .map((n) => Number(n.replace(',', '.')))
+        .filter((n) => n > 0 && n <= 999);
+      const qty = validNums.length > 0 ? validNums[validNums.length - 1] : 1;
+
+      matchedRows.push({
+        itemCode: matchedItem.itemCode,
+        name: matchedItem.name,
+        qty,
+        tallyCount: qty,
+        writtenTotal: qty,
+        finalQty: qty,
+      });
     }
   });
 
@@ -6521,6 +6523,10 @@ function formatMonthYearID(iso) {
   return `${BULAN_PANJANG[p.m - 1] || ''} ${p.y}`;
 }
 
+function getTodayIso() {
+  return toIsoString(new Date());
+}
+
 function getOffsetDateIso(offsetDays) {
   const dt = new Date();
   dt.setDate(dt.getDate() + offsetDays);
@@ -6945,4 +6951,4 @@ function downloadUsageChartImage({ usageRanking, periodLabel, cutoffIso, todayIs
       triggerBlobDownload(blob, `Grafik_Pemakaian_APK_Salatiga_${todayIso}.png`);
     }
   }, 'image/png');
-                }
+          }
