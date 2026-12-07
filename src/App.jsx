@@ -794,9 +794,15 @@ function LoginPage({ supabaseClient, onLoginSuccess, onDemoLoginSuccess }) {
 export default function App() {
   const supabase = useMemo(() => {
     if (!IS_SUPABASE_CONFIGURED) return null;
+    try {
+      const cleanUrl = String(SUPABASE_URL || '').replace(/\/+$/, '');
+      const storageKey = `sb-${cleanUrl.replace(/[^a-z0-9]/gi, '')}-auth-token`;
+      window.localStorage.removeItem(storageKey);
+    } catch (_) {}
+
     return createSupabaseRestClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
       auth: {
-        persistSession: true,
+        persistSession: false,
         autoRefreshToken: true,
       },
     });
@@ -6880,4 +6886,4 @@ function downloadUsageChartImage({ usageRanking, periodLabel, cutoffIso, todayIs
       triggerBlobDownload(blob, `Grafik_Pemakaian_APK_Salatiga_${todayIso}.png`);
     }
   }, 'image/png');
-}
+            }
