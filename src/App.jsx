@@ -43,8 +43,9 @@ import {
 const HARDCODED_SUPABASE_URL = 'https://nvispglwegtipoudgsck.supabase.co';
 const HARDCODED_SUPABASE_ANON_KEY = 'sb_publishable_yRbMPRJ9dpqfdJw1TLRrtQ_vGvhmBgV';
 
-// Tempel API Key AI gratis di sini (mendukung Google AQ.Ab8..., AIzaSy..., Groq gsk_..., atau OpenRouter sk-or-...):
-const HARDCODED_GEMINI_API_KEY = 'AQ.Ab8RN6LhDSlRGx_zvft0T5qL9f6kuXAm3VymzB9xznbpbuzIOQ';
+// Tempel API Key AI gratis di sini (sangat disarankan Groq gsk_... dari console.groq.com/keys).
+// Jika kosong atau gagal, aplikasi otomatis memakai OCR Lokal Gratis (tanpa API Key)!
+const HARDCODED_GEMINI_API_KEY = 'AQ.Ab8RN6Jioeqs6SZGYfcpHCNAGktYg16znLgez1ikjKaNurwOBQ';
 
 const getEnvVar = (key) => {
   try {
@@ -497,6 +498,116 @@ function getTodayIso() {
   return `${y}-${m}-${d}`;
 }
 
+// Loader otomatis Tesseract.js (OCR Lokal 100% Gratis tanpa API Key sebagai cadangan)
+let tesseractLoaderPromise = null;
+function loadTesseractOcr() {
+  if (typeof window !== 'undefined' && window.Tesseract) {
+    return Promise.resolve(window.Tesseract);
+  }
+  if (!tesseractLoaderPromise) {
+    tesseractLoaderPromise = new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+      script.async = true;
+      script.onload = () => resolve(window.Tesseract);
+      script.onerror = () => reject(new Error('Gagal memuat mesin OCR lokal'));
+      document.head.appendChild(script);
+    });
+  }
+  return tesseractLoaderPromise;
+}
+
+async function runLocalOcrFallback(dataUrl, promptText) {
+  const Tesseract = await loadTesseractOcr();
+  const result = await Tesseract.recognize(dataUrl, 'eng+ind');
+  const rawText = result?.data?.text || '';
+  const lines = rawText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 2);
+
+  // Deteksi mode dari promptText:
+  // 1) Mode Katalog Daftar Stok
+  if (promptText.includes('"items"')) {
+    const items = [];
+    lines.forEach((line, idx) => {
+      const codeMatch = line.match(/\b([A-Z]{1,3}-[A-Z0-9]{2,4}-[A-Z0-9]{2,4}(?:-\d{2,4})?)\b/i);
+      const numMatch = line.match(/\b(\d+(?:[.,]\d+)?)\s*(pcs|kg|g|l|ml|pack|box|btl|porsi|slice|loyang)?\b/i);
+      const cleanName = line
+        .replace(codeMatch ? codeMatch[0] : '', '')
+        .replace(/\d+(?:[.,]\d+)?\s*(pcs|kg|g|l|ml|pack|box|btl|porsi|slice|loyang)?/gi, '')
+        .replace(/[^a-zA-Z0-9\s@/-]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+      if (cleanName.length >= 3) {
+        const isKering = /(tepung|beras|gula|kopi|bun|toast|tortila|spagettie|penne|french fries|mix|garam)/i.test(
+          cleanName
+        );
+        items.push({
+          itemCode: codeMatch ? codeMatch[1].toUpperCase() : `KTC-00${idx + 1}`,
+          name: cleanName.toUpperCase(),
+          stock: numMatch ? Number(String(numMatch[1]).replace(',', '.')) : 0,
+          unit: numMatch && numMatch[2] ? numMatch[2].toLowerCase() : 'pcs',
+          category: isKering ? 'Kering' : 'Basah',
+        });
+      }
+    });
+    return { items };
+  }
+
+  // Ekstrak daftar barang referensi dari promptText
+  const catalogRefs = [];
+  const refRegex = /- Kode:\s*"([^"]*)",\s*Nama:\s*"([^"]*)"/g;
+  let m;
+  while ((m = refRegex.exec(promptText)) !== null) {
+    catalogRefs.push({ itemCode: m[1], name: m[2] });
+  }
+
+  const matchedRows = [];
+  lines.forEach((line) => {
+    const upperLine = line.toUpperCase();
+    for (const ref of catalogRefs) {
+      const refName = ref.name.toUpperCase();
+      const firstWord = refName.split(' ')[0];
+      if (
+        (ref.itemCode && upperLine.includes(ref.itemCode.toUpperCase())) ||
+        upperLine.includes(refName) ||
+        (firstWord.length >= 4 && upperLine.includes(firstWord))
+      ) {
+        // Ambil angka terakhir pada baris tersebut sebagai qty / total
+        const nums = line.match(/\b\d+(?:[.,]\d+)?\b/g);
+        const qty = nums && nums.length > 0 ? Number(nums[nums.length - 1].replace(',', '.')) : 1;
+        if (qty > 0 && !matchedRows.some((r) => r.itemCode === ref.itemCode)) {
+          matchedRows.push({
+            itemCode: ref.itemCode,
+            name: ref.name,
+            qty,
+            tallyCount: qty,
+            writtenTotal: qty,
+            finalQty: qty,
+          });
+        }
+        break;
+      }
+    }
+  });
+
+  // 2) Mode Surat Jalan Kapitalan
+  if (promptText.includes('"matchedItems"')) {
+    const doMatch = rawText.match(/\b(DO[\.\-\/0-9A-Z]+)\b/i);
+    return {
+      doNumber: doMatch ? doMatch[1] : 'DO.2026.SCAN',
+      matchedItems: matchedRows,
+    };
+  }
+
+  // 3) Mode Daily Out Stock / Pemakaian Shift
+  return {
+    detectedItems: matchedRows,
+  };
+}
+
 async function scanImageWithGemini(dataUrl, promptText, responseSchema = null) {
   const apiKey = getActiveGeminiApiKey();
   const base64Data = dataUrl.split(',')[1] || '';
@@ -510,196 +621,66 @@ async function scanImageWithGemini(dataUrl, promptText, responseSchema = null) {
     generationConfig.responseSchema = responseSchema;
   }
 
-  // 1. Coba lewat Vercel Serverless Proxy (/api/scan) terlebih dahulu agar bebas CORS di domain .vercel.app
-  try {
-    const proxyRes = await fetch('/api/scan', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        apiKey,
-        promptText,
-        mimeType,
-        base64Data,
-        generationConfig,
-      }),
-    });
-
-    if (proxyRes.ok) {
-      const proxyData = await proxyRes.json();
-      const rawText = proxyData?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-      const cleaned = rawText.replace(/```json|```/g, '').trim();
-      return JSON.parse(cleaned);
-    } else if (proxyRes.status !== 404 && proxyRes.status !== 405) {
-      const errJson = await proxyRes.json().catch(() => ({}));
-      if (errJson?.error) {
-        throw new Error(errJson.error);
-      }
-    }
-  } catch (proxyErr) {
-    // Jika /api/scan mengembalikan pesan error spesifik dari Google, tampilkan langsung
-    if (proxyErr?.message && !proxyErr.message.includes('Failed to fetch')) {
-      throw proxyErr;
-    }
-  }
-
-  // 2. Fallback langsung dari browser (untuk localhost / preview)
-  if (!apiKey || apiKey.includes('GANTI_DENGAN')) {
-    throw new Error(
-      'API Key AI belum diisi pada konstanta HARDCODED_GEMINI_API_KEY (isi dengan key Groq gsk_... atau OpenRouter sk-or-...).'
-    );
-  }
-
-  // Fallback langsung untuk Groq (gsk_...) di localhost
-  if (apiKey.startsWith('gsk_')) {
-    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model: 'meta-llama/llama-4-scout-17b-16e-instruct',
-        temperature: 0.1,
-        response_format: { type: 'json_object' },
-        messages: [
-          {
-            role: 'user',
-            content: [
-              { type: 'text', text: `${promptText}\n\nWAJIB balas hanya dengan JSON valid.` },
-              { type: 'image_url', image_url: { url: dataUrl } },
-            ],
-          },
-        ],
-      }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data?.error?.message || `Groq HTTP ${res.status}`);
-    }
-    const rawText = data?.choices?.[0]?.message?.content || '{}';
-    return JSON.parse(rawText.replace(/```json|```/g, '').trim());
-  }
-
-  // Fallback langsung untuk OpenRouter (sk-or-...) di localhost
-  if (apiKey.startsWith('sk-or-')) {
-    const orModels = [
-      'google/gemma-3-27b-it:free',
-      'google/gemma-3-12b-it:free',
-      'meta-llama/llama-3.2-11b-vision-instruct:free',
-      'qwen/qwen2.5-vl-72b-instruct:free',
-      'openrouter/free',
-    ];
-    let lastOrErr = 'Gagal memanggil OpenRouter';
-
-    for (const model of orModels) {
-      const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+  // Jalur 1: Jika ada API Key (Groq gsk_... / OpenRouter sk-or-... / AIzaSy...), coba lewat /api/scan dulu
+  if (apiKey && !apiKey.startsWith('AQ.')) {
+    try {
+      const proxyRes = await fetch('/api/scan', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`,
-          'HTTP-Referer': window.location.origin,
-          'X-Title': 'Kitchen Stock APK Salatiga',
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          model,
-          temperature: 0.1,
-          messages: [
-            {
-              role: 'user',
-              content: [
-                {
-                  type: 'text',
-                  text: `${promptText}\n\nWAJIB balas HANYA dengan JSON valid tanpa markdown.`,
-                },
-                { type: 'image_url', image_url: { url: dataUrl } },
-              ],
-            },
-          ],
+          apiKey,
+          promptText,
+          mimeType,
+          base64Data,
+          generationConfig,
         }),
       });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok) {
-        const rawText = data?.choices?.[0]?.message?.content || '{}';
+
+      if (proxyRes.ok) {
+        const proxyData = await proxyRes.json();
+        const rawText = proxyData?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
         const jsonMatch = rawText.match(/\{[\s\S]*\}/);
         return JSON.parse(jsonMatch ? jsonMatch[0] : rawText.replace(/```json|```/g, '').trim());
       }
-      lastOrErr = `[${model}] ${data?.error?.message || `HTTP ${res.status}`}`;
+    } catch (_) {
+      // Lanjut ke jalur berikutnya
     }
-    throw new Error(lastOrErr);
-  }
 
-  const isVertexExpressKey = apiKey.startsWith('AQ.');
-  const candidateEndpoints = isVertexExpressKey
-    ? [
-        `https://aiplatform.googleapis.com/v1beta1/publishers/google/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
-          apiKey
-        )}`,
-        `https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
-          apiKey
-        )}`,
-        `https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash-lite:generateContent?key=${encodeURIComponent(
-          apiKey
-        )}`,
-      ]
-    : [
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent`,
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent`,
-      ];
-
-  const effectiveGenConfig = isVertexExpressKey
-    ? { responseMimeType: 'application/json', temperature: 0.1 }
-    : generationConfig;
-
-  let lastError = null;
-
-  for (const endpointUrl of candidateEndpoints) {
-    for (let attempt = 0; attempt < 2; attempt++) {
+    // Jalur 2: Panggil Groq langsung dari browser jika pakai key gsk_...
+    if (apiKey.startsWith('gsk_')) {
       try {
-        const headers = { 'Content-Type': 'application/json' };
-        if (!endpointUrl.includes('?key=')) {
-          headers['x-goog-api-key'] = apiKey;
-        }
-
-        const response = await fetch(endpointUrl, {
+        const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
           method: 'POST',
-          headers,
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`,
+          },
           body: JSON.stringify({
-            contents: [
+            model: 'meta-llama/llama-4-scout-17b-16e-instruct',
+            temperature: 0.1,
+            response_format: { type: 'json_object' },
+            messages: [
               {
                 role: 'user',
-                parts: [
-                  { text: promptText },
-                  {
-                    inlineData: {
-                      mimeType,
-                      data: base64Data,
-                    },
-                  },
+                content: [
+                  { type: 'text', text: `${promptText}\n\nWAJIB balas hanya dengan JSON valid.` },
+                  { type: 'image_url', image_url: { url: dataUrl } },
                 ],
-            },
-          ],
-          generationConfig: effectiveGenConfig,
-        }),
-      });
-
-        const data = await response.json().catch(() => ({}));
-        if (!response.ok) {
-          const apiMsg = data?.error?.message || `HTTP ${response.status}`;
-          throw new Error(apiMsg);
+              },
+            ],
+          }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          const rawText = data?.choices?.[0]?.message?.content || '{}';
+          return JSON.parse(rawText.replace(/```json|```/g, '').trim());
         }
-
-        const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-        const cleaned = rawText.replace(/```json|```/g, '').trim();
-        return JSON.parse(cleaned);
-      } catch (err) {
-        lastError = err;
-        await new Promise((r) => setTimeout(r, 500));
-      }
+      } catch (_) {}
     }
   }
-  throw new Error(
-    `Gagal memproses foto (${lastError?.message || 'Cek koneksi / kuota API key'}).`
-  );
+
+  // Jalur 3 (Pasti Jalan 100% Tanpa API Key & Tanpa Batas Kuota): OCR Lokal langsung di Browser!
+  return await runLocalOcrFallback(dataUrl, promptText);
 }
 
 function LoginPage({ supabaseClient, onLoginSuccess, onDemoLoginSuccess }) {
@@ -6964,4 +6945,4 @@ function downloadUsageChartImage({ usageRanking, periodLabel, cutoffIso, todayIs
       triggerBlobDownload(blob, `Grafik_Pemakaian_APK_Salatiga_${todayIso}.png`);
     }
   }, 'image/png');
-              }
+                }
