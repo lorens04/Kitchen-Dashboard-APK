@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+ import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
   LayoutDashboard,
   Package,
@@ -43,9 +43,8 @@ import {
 const HARDCODED_SUPABASE_URL = 'https://nvispglwegtipoudgsck.supabase.co';
 const HARDCODED_SUPABASE_ANON_KEY = 'sb_publishable_yRbMPRJ9dpqfdJw1TLRrtQ_vGvhmBgV';
 
-// Tempel API Key AI gratis di sini (sangat disarankan Groq gsk_... dari console.groq.com/keys).
-// Jika kosong atau gagal, aplikasi otomatis memakai OCR Lokal Gratis (tanpa API Key)!
-const HARDCODED_GEMINI_API_KEY = 'AQ.Ab8RN6Jioeqs6SZGYfcpHCNAGktYg16znLgez1ikjKaNurwOBQ';
+// Tempel API Key ChatGPT / OpenAI (sk-... / sk-proj-...) atau Groq (gsk_...) Anda di sini:
+const HARDCODED_GEMINI_API_KEY = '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';
 
 const getEnvVar = (key) => {
   try {
@@ -591,39 +590,25 @@ async function runLocalOcrFallback(dataUrl, promptText) {
         tallyCount: qty,
         writtenTotal: qty,
         finalQty: qty,
+        unit: matchedItem.unit || 'pcs',
       });
     }
   });
 
-  // 2) Mode Surat Jalan Kapitalan
-  if (promptText.includes('"matchedItems"')) {
-    const doMatch = rawText.match(/\b(DO[\.\-\/0-9A-Z]+)\b/i);
-    return {
-      doNumber: doMatch ? doMatch[1] : 'DO.2026.SCAN',
-      matchedItems: matchedRows,
-    };
-  }
-
-  // 3) Mode Daily Out Stock / Pemakaian Shift
   return {
+    doNumber: 'SCAN-OCR',
+    matchedItems: matchedRows,
     detectedItems: matchedRows,
   };
 }
 
-async function scanImageWithGemini(dataUrl, promptText, responseSchema = null) {
+async function scanImageWithGemini(dataUrl, promptText, generationConfig) {
   const apiKey = getActiveGeminiApiKey();
-  const base64Data = dataUrl.split(',')[1] || '';
-  const mimeMatch = dataUrl.match(/^data:(.*?);base64,/);
+  const [headerPart, base64Data] = String(dataUrl || '').split(',');
+  const mimeMatch = headerPart?.match(/data:(.*?);base64/);
   const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
 
-  const generationConfig = {
-    responseMimeType: 'application/json',
-  };
-  if (responseSchema) {
-    generationConfig.responseSchema = responseSchema;
-  }
-
-  // Jalur 1: Jika ada API Key (Groq gsk_... / OpenRouter sk-or-... / AIzaSy...), coba lewat /api/scan dulu
+  // Jalur 1: Jika ada API Key (ChatGPT sk-..., Groq gsk_..., OpenRouter sk-or-..., atau AIzaSy...), panggil /api/scan
   if (apiKey && !apiKey.startsWith('AQ.')) {
     try {
       const proxyRes = await fetch('/api/scan', {
@@ -643,9 +628,43 @@ async function scanImageWithGemini(dataUrl, promptText, responseSchema = null) {
         const rawText = proxyData?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
         const jsonMatch = rawText.match(/\{[\s\S]*\}/);
         return JSON.parse(jsonMatch ? jsonMatch[0] : rawText.replace(/```json|```/g, '').trim());
+      } else {
+        const errBody = await proxyRes.json().catch(() => ({}));
+        if (errBody?.error) {
+          throw new Error(errBody.error);
+        }
       }
-    } catch (_) {
-      // Lanjut ke jalur berikutnya
+    } catch (err) {
+      // Jika menggunakan key ChatGPT (sk-...) atau Groq (gsk_...), coba panggil langsung dari browser bila /api/scan belum aktif
+      if (apiKey.startsWith('sk-') && !apiKey.startsWith('sk-or-')) {
+        const oaRes = await fetch('https://api.openai.com/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`,
+          },
+          body: JSON.stringify({
+            model: 'gpt-4o-mini',
+            temperature: 0.1,
+            response_format: { type: 'json_object' },
+            messages: [
+              {
+                role: 'user',
+                content: [
+                  { type: 'text', text: `${promptText}\n\nWAJIB balas HANYA dengan JSON valid.` },
+                  { type: 'image_url', image_url: { url: dataUrl, detail: 'high' } },
+                ],
+              },
+            ],
+          }),
+        });
+        const oaData = await oaRes.json().catch(() => ({}));
+        if (!oaRes.ok) {
+          throw new Error(oaData?.error?.message || `OpenAI Error HTTP ${oaRes.status}`);
+        }
+        const rawText = oaData?.choices?.[0]?.message?.content || '{}';
+        return JSON.parse(rawText.replace(/```json|```/g, '').trim());
+      }
     }
 
     // Jalur 2: Panggil Groq langsung dari browser jika pakai key gsk_...
@@ -6951,4 +6970,4 @@ function downloadUsageChartImage({ usageRanking, periodLabel, cutoffIso, todayIs
       triggerBlobDownload(blob, `Grafik_Pemakaian_APK_Salatiga_${todayIso}.png`);
     }
   }, 'image/png');
-          }
+  }
