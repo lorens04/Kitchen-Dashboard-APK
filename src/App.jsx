@@ -637,24 +637,33 @@ async function scanImageWithGemini(dataUrl, promptText, generationConfig) {
       }),
     });
 
-    if (proxyRes.ok) {
-      const proxyData = await proxyRes.json();
-      const rawText = proxyData?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-      const jsonMatch = rawText.match(/\{[\s\S]*\}/);
-      return JSON.parse(jsonMatch ? jsonMatch[0] : rawText.replace(/```json|```/g, '').trim());
-    } else if (proxyRes.status !== 404) {
-      const errBody = await proxyRes.json().catch(() => ({}));
+    const rawBody = await proxyRes.text();
+    let parsedBody = {};
+    try {
+      parsedBody = rawBody ? JSON.parse(rawBody) : {};
+    } catch (_) {
       throw new Error(
-        errBody?.error || `Server Vercel /api/scan merespons error HTTP ${proxyRes.status}`
+        `Endpoint /api/scan mengembalikan HTML/teks bukan JSON (HTTP ${proxyRes.status}). Pastikan file api/scan.js berada di folder paling luar (root) GitHub.`
       );
     }
+
+    if (proxyRes.ok) {
+      const rawText = parsedBody?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+      const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+      return JSON.parse(jsonMatch ? jsonMatch[0] : rawText.replace(/```json|```/g, '').trim());
+    }
+
+    throw new Error(
+      parsedBody?.error || `Server Vercel /api/scan merespons error HTTP ${proxyRes.status}`
+    );
   } catch (err) {
+    // Jika error berasal dari konfigurasi API key / HTTP server, tampilkan langsung ke user
     if (err?.message && !err.message.includes('Failed to fetch')) {
       throw err;
     }
   }
 
-  // Cadangan Otomatis (Jika route /api/scan belum aktif / lokal): OCR Lokal di Browser
+  // Cadangan Otomatis (Jika dijalankan lokal tanpa Vercel): OCR Lokal di Browser
   return await runLocalOcrFallback(dataUrl, promptText);
 }
 
