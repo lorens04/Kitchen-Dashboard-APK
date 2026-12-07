@@ -43,11 +43,11 @@ import {
 const HARDCODED_SUPABASE_URL = 'https://nvispglwegtipoudgsck.supabase.co';
 const HARDCODED_SUPABASE_ANON_KEY = 'sb_publishable_yRbMPRJ9dpqfdJw1TLRrtQ_vGvhmBgV';
 
-const OPENAI_KEY_STORAGE = 'apk_kitchen_openai_key';
+const AI_SCAN_KEY_STORAGE = 'apk_kitchen_ai_scan_key';
 
 const getSavedApiKey = () => {
   try {
-    return (window.localStorage.getItem(OPENAI_KEY_STORAGE) || '').trim();
+    return (window.localStorage.getItem(AI_SCAN_KEY_STORAGE) || '').trim();
   } catch (_) {
     return '';
   }
@@ -56,9 +56,9 @@ const getSavedApiKey = () => {
 const setSavedApiKey = (key) => {
   try {
     if (key && key.trim()) {
-      window.localStorage.setItem(OPENAI_KEY_STORAGE, key.trim());
+      window.localStorage.setItem(AI_SCAN_KEY_STORAGE, key.trim());
     } else {
-      window.localStorage.removeItem(OPENAI_KEY_STORAGE);
+      window.localStorage.removeItem(AI_SCAN_KEY_STORAGE);
     }
   } catch (_) {}
 };
@@ -67,51 +67,84 @@ async function scanImageWithGemini(dataUrl, promptText) {
   const apiKey = getSavedApiKey();
   if (!apiKey) {
     throw new Error(
-      'API Key belum diisi. Klik tombol "API Key Scan" di pojok kanan atas untuk memasukkan key Anda sekali saja.'
+      'API Key belum diisi. Klik tombol "Isi API Key Scan" di pojok kanan atas untuk memasukkan key OpenRouter Anda sekali saja.'
     );
   }
 
-  const response = await fetch('https://api.openai.com/v1/chat/completions', {
-    method: 'POST',
-    headers: {
+  const isOpenRouter = apiKey.startsWith('sk-or-');
+  const modelsToTry = isOpenRouter
+    ? [
+        'google/gemma-3-27b-it:free',
+        'google/gemma-3-12b-it:free',
+        'meta-llama/llama-3.2-11b-vision-instruct:free',
+        'qwen/qwen2.5-vl-72b-instruct:free',
+        'openrouter/free',
+      ]
+    : ['gpt-4o-mini'];
+
+  const endpoint = isOpenRouter
+    ? 'https://openrouter.ai/api/v1/chat/completions'
+    : 'https://api.openai.com/v1/chat/completions';
+
+  let lastErrorMsg = 'Gagal memproses foto. Periksa kembali API Key Anda.';
+
+  for (const model of modelsToTry) {
+    const headers = {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({
-      model: 'gpt-4o-mini',
+    };
+
+    if (isOpenRouter) {
+      headers['HTTP-Referer'] = window.location.origin || 'https://kitchendashboardapk-niine.vercel.app';
+      headers['X-Title'] = 'Kitchen Stock APK Salatiga';
+    }
+
+    const bodyPayload = {
+      model,
       temperature: 0.1,
-      response_format: { type: 'json_object' },
       messages: [
         {
           role: 'user',
           content: [
             {
               type: 'text',
-              text: `${promptText}\n\nWAJIB balas HANYA dengan objek JSON valid.`,
+              text: `${promptText}\n\nWAJIB balas HANYA dengan objek JSON valid tanpa teks tambahan atau markdown.`,
             },
             {
               type: 'image_url',
               image_url: {
                 url: dataUrl,
-                detail: 'high',
               },
             },
           ],
         },
       ],
-    }),
-  });
+    };
 
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error(
-      data?.error?.message || `Gagal memproses foto (HTTP ${response.status}). Periksa kembali API Key Anda.`
-    );
+    if (!isOpenRouter) {
+      bodyPayload.response_format = { type: 'json_object' };
+    }
+
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(bodyPayload),
+    });
+
+    const data = await response.json().catch(() => ({}));
+    if (response.ok) {
+      const rawText = data?.choices?.[0]?.message?.content || '{}';
+      const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+      return JSON.parse(jsonMatch ? jsonMatch[0] : rawText.replace(/```json|```/g, '').trim());
+    }
+
+    lastErrorMsg = data?.error?.message || `HTTP ${response.status} (${model})`;
+    if (response.status === 401) {
+      break;
+    }
   }
 
-  const rawText = data?.choices?.[0]?.message?.content || '{}';
-  const jsonMatch = rawText.match(/\{[\s\S]*\}/);
-  return JSON.parse(jsonMatch ? jsonMatch[0] : rawText.replace(/```json|```/g, '').trim());
+  throw new Error(lastErrorMsg);
 }
 
 const getEnvVar = (key) => {
@@ -6310,16 +6343,16 @@ function ApiKeyInlineButton({ onSaved }) {
             </div>
 
             <p className="text-slate-600 leading-relaxed">
-              Masukkan API Key ChatGPT (<code>sk-...</code>) Anda sekali saja. Key otomatis tersimpan di browser perangkat ini sehingga tidak perlu diisi ulang saat membuka web kembali.
+              Masukkan API Key <strong>OpenRouter</strong> (<code>sk-or-v1-...</code>) Anda sekali saja. Key otomatis tersimpan di browser perangkat ini sehingga tidak perlu diisi ulang saat membuka web kembali.
             </p>
 
             <div>
-              <label className="block font-bold text-slate-700 mb-1">API Key:</label>
+              <label className="block font-bold text-slate-700 mb-1">API Key OpenRouter:</label>
               <input
                 type="password"
                 value={inputKey}
                 onChange={(e) => setInputKey(e.target.value)}
-                placeholder="sk-proj-..."
+                placeholder="sk-or-v1-..."
                 className="w-full px-3.5 py-2.5 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-mono"
               />
             </div>
@@ -6847,4 +6880,4 @@ function downloadUsageChartImage({ usageRanking, periodLabel, cutoffIso, todayIs
       triggerBlobDownload(blob, `Grafik_Pemakaian_APK_Salatiga_${todayIso}.png`);
     }
   }, 'image/png');
-             }
+}
