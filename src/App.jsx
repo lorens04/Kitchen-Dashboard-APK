@@ -45,7 +45,7 @@ const HARDCODED_SUPABASE_ANON_KEY = 'sb_publishable_yRbMPRJ9dpqfdJw1TLRrtQ_vGvhm
 
 // JANGAN taruh API Key di kode (akan otomatis diblokir GitHub/OpenAI).
 // Simpan API Key di Vercel -> Settings -> Environment Variables dengan nama: OPENAI_API_KEY
-const HARDCODED_GEMINI_API_KEY = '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';
+const HARDCODED_GEMINI_API_KEY = 'AQ.Ab8RN6Jioeqs6SZGYfcpHCNAGktYg16znLgez1ikjKaNurwOBQ';
 
 const getEnvVar = (key) => {
   try {
