@@ -37,35 +37,94 @@ import {
 } from 'lucide-react';
 
 // ============================================================================
-// 1. KONFIGURASI SUPABASE & GEMINI API KEY (TEMPEL KUNCI ANDA DI SINI)
+// 1. KONFIGURASI SUPABASE & OPENAI API KEY (DISIMPAN AMAN DI LOCALSTORAGE)
 // ============================================================================
 
 const HARDCODED_SUPABASE_URL = 'https://nvispglwegtipoudgsck.supabase.co';
 const HARDCODED_SUPABASE_ANON_KEY = 'sb_publishable_yRbMPRJ9dpqfdJw1TLRrtQ_vGvhmBgV';
 
-// JANGAN taruh API Key di kode (akan otomatis diblokir GitHub/OpenAI).
-// Simpan API Key di Vercel -> Settings -> Environment Variables dengan nama: OPENAI_API_KEY
-const HARDCODED_GEMINI_API_KEY = 'AQ.Ab8RN6Jioeqs6SZGYfcpHCNAGktYg16znLgez1ikjKaNurwOBQ';
+const LOCAL_OPENAI_KEY_STORAGE = 'apk_kitchen_openai_api_key';
+
+const getSavedOpenAiKey = () => {
+  try {
+    return (window.localStorage.getItem(LOCAL_OPENAI_KEY_STORAGE) || '').trim();
+  } catch (_) {
+    return '';
+  }
+};
+
+const saveOpenAiKeyLocally = (key) => {
+  try {
+    if (key && key.trim()) {
+      window.localStorage.setItem(LOCAL_OPENAI_KEY_STORAGE, key.trim());
+    } else {
+      window.localStorage.removeItem(LOCAL_OPENAI_KEY_STORAGE);
+    }
+  } catch (_) {}
+};
+
+async function scanImageWithGemini(dataUrl, promptText) {
+  const apiKey = getSavedOpenAiKey();
+  if (!apiKey) {
+    throw new Error(
+      'API Key ChatGPT belum diisi. Klik tombol "Pasang Key Scan Foto" di pojok kanan atas, lalu tempelkan key sk-... Anda.'
+    );
+  }
+
+  const response = await fetch('https://api.openai.com/v1/chat/completions', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model: 'gpt-4o-mini',
+      temperature: 0.1,
+      response_format: { type: 'json_object' },
+      messages: [
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'text',
+              text: `${promptText}\n\nWAJIB balas HANYA dengan objek JSON yang valid.`,
+            },
+            {
+              type: 'image_url',
+              image_url: {
+                url: dataUrl,
+                detail: 'high',
+              },
+            },
+          ],
+        },
+      ],
+    }),
+  });
+
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(
+      data?.error?.message || `OpenAI menolak permintaan (HTTP ${response.status}).`
+    );
+  }
+
+  const rawText = data?.choices?.[0]?.message?.content || '{}';
+  const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+  return JSON.parse(jsonMatch ? jsonMatch[0] : rawText.replace(/```json|```/g, '').trim());
+}
 
 const getEnvVar = (key) => {
   try {
     if (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env[key]) {
-      return import.meta.env[key];
+      return String(import.meta.env[key]);
     }
   } catch (_) {}
   try {
     if (typeof process !== 'undefined' && process.env && process.env[key]) {
-      return process.env[key];
+      return String(process.env[key]);
     }
   } catch (_) {}
-  return '';
-};
-
-const getActiveGeminiApiKey = () => {
-  const envKey = getEnvVar('VITE_GEMINI_API_KEY') || HARDCODED_GEMINI_API_KEY;
-  if (envKey && envKey.trim() && !envKey.includes('GANTI-DENGAN')) {
-    return envKey.trim();
-  }
   return '';
 };
 
@@ -458,214 +517,28 @@ const APK_SALATIGA_SEED_CATALOG = [
   { itemCode: 'SC-BLG-KTC-001', name: 'SAUCE BOLOGNAISE', category: 'Basah', unit: 'pcs', minStock: 10 },
 ];
 
-// Loader otomatis Tesseract.js (OCR Lokal 100% Gratis tanpa API Key)
-let tesseractLoaderPromise = null;
-function loadTesseractOcr() {
-  if (typeof window !== 'undefined' && window.Tesseract) {
-    return Promise.resolve(window.Tesseract);
-  }
-  if (!tesseractLoaderPromise) {
-    const cdnUrls = [
-      'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js',
-      'https://unpkg.com/tesseract.js@5.1.1/dist/tesseract.min.js',
-    ];
-    tesseractLoaderPromise = new Promise((resolve, reject) => {
-      let idx = 0;
-      const tryNext = () => {
-        if (idx >= cdnUrls.length) {
-          tesseractLoaderPromise = null;
-          reject(
-            new Error(
-              'Route /api/scan belum aktif di Vercel & mesin OCR cadangan tidak terjangkau. Pastikan file api/scan.js ada di root GitHub dan OPENAI_API_KEY sudah di-Redeploy di Vercel.'
-            )
-          );
-          return;
-        }
-        const script = document.createElement('script');
-        script.src = cdnUrls[idx++];
-        script.async = true;
-        script.crossOrigin = 'anonymous';
-        script.onload = () => {
-          if (window.Tesseract) resolve(window.Tesseract);
-          else tryNext();
-        };
-        script.onerror = () => tryNext();
-        document.head.appendChild(script);
-      };
-      tryNext();
-    });
-  }
-  return tesseractLoaderPromise;
+function ApkLogoMark({ compact = false }) {
+  return (
+    <div className="inline-flex items-center gap-2.5 bg-[#2A201B] border border-[#4A382D] px-3 py-1.5 rounded-xl select-none">
+      <span
+        className={`font-black tracking-tighter text-white ${
+          compact ? 'text-lg' : 'text-xl'
+        }`}
+      >
+        APK
+      </span>
+      <div className="flex flex-col text-[8px] font-extrabold uppercase leading-tight text-[#D9A760]">
+        <span>ANAK</span>
+        <span>PANAH</span>
+        <span>KOPI</span>
+      </div>
+    </div>
+  );
 }
 
-// Tingkatkan kontras & ketajaman gambar sebelum dibaca OCR agar tulisan struk/kertas terbaca jelas
-function preprocessImageForOcr(dataUrl) {
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.onload = () => {
-      const scale = Math.max(1, Math.min(2.2, 1600 / Math.max(img.width, img.height)));
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.round(img.width * scale);
-      canvas.height = Math.round(img.height * scale);
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        resolve(dataUrl);
-        return;
-      }
-      ctx.fillStyle = '#FFFFFF';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-
-      const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-      const d = imgData.data;
-      const contrast = 1.35;
-      for (let i = 0; i < d.length; i += 4) {
-        const gray = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-        const adj = Math.max(0, Math.min(255, (gray - 128) * contrast + 128));
-        d[i] = adj;
-        d[i + 1] = adj;
-        d[i + 2] = adj;
-      }
-      ctx.putImageData(imgData, 0, 0);
-      resolve(canvas.toDataURL('image/png'));
-    };
-    img.onerror = () => resolve(dataUrl);
-    img.src = dataUrl;
-  });
-}
-
-async function runLocalOcrFallback(dataUrl, promptText) {
-  const Tesseract = await loadTesseractOcr();
-  const enhancedDataUrl = await preprocessImageForOcr(dataUrl);
-  const result = await Tesseract.recognize(enhancedDataUrl, 'eng');
-  const rawText = result?.data?.text || '';
-  const lines = rawText
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l.length > 2);
-
-  if (lines.length === 0) {
-    throw new Error('Tidak ada teks yang terbaca pada foto. Coba potong (crop) lebih dekat ke area tabel.');
-  }
-
-  // 1) Mode Katalog Daftar Stok
-  if (promptText.includes('"items"')) {
-    const items = [];
-    lines.forEach((line, idx) => {
-      const codeMatch = line.match(/\b([A-Z]{1,3}-[A-Z0-9]{2,4}-[A-Z0-9]{2,4}(?:-\d{2,4})?)\b/i);
-      const numMatch = line.match(/\b(\d+(?:[.,]\d+)?)\s*(pcs|kg|g|l|ml|pack|box|btl|porsi|slice|loyang)?\b/i);
-      const cleanName = line
-        .replace(codeMatch ? codeMatch[0] : '', '')
-        .replace(/\d+(?:[.,]\d+)?\s*(pcs|kg|g|l|ml|pack|box|btl|porsi|slice|loyang)?/gi, '')
-        .replace(/[^a-zA-Z0-9\s@/-]/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
-
-      if (cleanName.length >= 3) {
-        const isKering = /(tepung|beras|gula|kopi|bun|toast|tortila|spagettie|penne|french fries|mix|garam)/i.test(
-          cleanName
-        );
-        items.push({
-          itemCode: codeMatch ? codeMatch[1].toUpperCase() : `KTC-00${idx + 1}`,
-          name: cleanName.toUpperCase(),
-          stock: numMatch ? Number(String(numMatch[1]).replace(',', '.')) : 0,
-          unit: numMatch && numMatch[2] ? numMatch[2].toLowerCase() : 'pcs',
-          category: isKering ? 'Kering' : 'Basah',
-        });
-      }
-    });
-    return { items };
-  }
-
-  // Ekstrak daftar barang referensi dari promptText
-  const catalogRefs = [];
-  const refRegex = /- Kode:\s*"([^"]*)",\s*Nama:\s*"([^"]*)"/g;
-  let m;
-  while ((m = refRegex.exec(promptText)) !== null) {
-    catalogRefs.push({ id: m[1], itemCode: m[1], name: m[2] });
-  }
-
-  const matchedRows = [];
-  lines.forEach((line) => {
-    const upperLine = line.toUpperCase();
-    const textOnly = upperLine.replace(/[0-9|[\](){}_+=:;,.!?/\\-]+/g, ' ').replace(/\s+/g, ' ').trim();
-    const matchedItem = findBestMatchingStockItem(catalogRefs, upperLine, textOnly);
-
-    if (matchedItem && !matchedRows.some((r) => r.itemCode === matchedItem.itemCode)) {
-      const nums = line.match(/\b\d+(?:[.,]\d+)?\b/g);
-      const validNums = (nums || [])
-        .map((n) => Number(n.replace(',', '.')))
-        .filter((n) => n > 0 && n <= 999);
-      const qty = validNums.length > 0 ? validNums[validNums.length - 1] : 1;
-
-      matchedRows.push({
-        itemCode: matchedItem.itemCode,
-        name: matchedItem.name,
-        qty,
-        tallyCount: qty,
-        writtenTotal: qty,
-        finalQty: qty,
-        unit: matchedItem.unit || 'pcs',
-      });
-    }
-  });
-
-  return {
-    doNumber: 'SCAN-OCR',
-    matchedItems: matchedRows,
-    detectedItems: matchedRows,
-  };
-}
-
-async function scanImageWithGemini(dataUrl, promptText, generationConfig) {
-  const apiKey = getActiveGeminiApiKey();
-  const [headerPart, base64Data] = String(dataUrl || '').split(',');
-  const mimeMatch = headerPart?.match(/data:(.*?);base64/);
-  const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
-
-  // Jalur Utama: Panggil /api/scan di Server Vercel (menggunakan OPENAI_API_KEY dari Environment Variables Vercel)
-  try {
-    const proxyRes = await fetch('/api/scan', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        apiKey,
-        promptText,
-        mimeType,
-        base64Data,
-        generationConfig,
-      }),
-    });
-
-    const rawBody = await proxyRes.text();
-    let parsedBody = {};
-    try {
-      parsedBody = rawBody ? JSON.parse(rawBody) : {};
-    } catch (_) {
-      throw new Error(
-        `Endpoint /api/scan mengembalikan HTML/teks bukan JSON (HTTP ${proxyRes.status}). Pastikan file api/scan.js berada di folder paling luar (root) GitHub.`
-      );
-    }
-
-    if (proxyRes.ok) {
-      const rawText = parsedBody?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-      const jsonMatch = rawText.match(/\{[\s\S]*\}/);
-      return JSON.parse(jsonMatch ? jsonMatch[0] : rawText.replace(/```json|```/g, '').trim());
-    }
-
-    throw new Error(
-      parsedBody?.error || `Server Vercel /api/scan merespons error HTTP ${proxyRes.status}`
-    );
-  } catch (err) {
-    // Jika error berasal dari konfigurasi API key / HTTP server, tampilkan langsung ke user
-    if (err?.message && !err.message.includes('Failed to fetch')) {
-      throw err;
-    }
-  }
-
-  // Cadangan Otomatis (Jika dijalankan lokal tanpa Vercel): OCR Lokal di Browser
-  return await runLocalOcrFallback(dataUrl, promptText);
-}
+// ============================================================================
+// 3. HALAMAN LOGIN
+// ============================================================================
 
 function LoginPage({ supabaseClient, onLoginSuccess, onDemoLoginSuccess }) {
   const [staffOptions, setStaffOptions] = useState(PRESET_STAFF_ACCOUNTS);
@@ -674,7 +547,6 @@ function LoginPage({ supabaseClient, onLoginSuccess, onDemoLoginSuccess }) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
-  // Ambil daftar semua user terbaru dari tabel `profiles` Supabase
   useEffect(() => {
     if (!supabaseClient) return;
     let isMounted = true;
@@ -785,7 +657,6 @@ function LoginPage({ supabaseClient, onLoginSuccess, onDemoLoginSuccess }) {
   return (
     <div className="min-h-screen bg-[#150F0C] flex items-center justify-center p-4 sm:p-6">
       <div className="max-w-4xl w-full bg-[#FAF6F0] rounded-3xl overflow-hidden shadow-2xl border border-[#3B2C23] grid grid-cols-1 lg:grid-cols-12">
-        {/* PANEL KIRI: SUASANA COFFEE BAR & IDENTITAS OUTLET */}
         <div className="lg:col-span-6 bg-gradient-to-br from-[#261B15] via-[#1C1512] to-[#120D0A] text-[#FAF5ED] p-7 sm:p-9 flex flex-col justify-between relative overflow-hidden">
           <div className="absolute -right-12 -bottom-12 w-56 h-56 rounded-full bg-[#C88A3B]/10 blur-2xl pointer-events-none" />
           <div className="absolute -left-10 top-1/3 w-40 h-40 rounded-full bg-[#9A6B2F]/10 blur-xl pointer-events-none" />
@@ -814,7 +685,6 @@ function LoginPage({ supabaseClient, onLoginSuccess, onDemoLoginSuccess }) {
           </div>
         </div>
 
-        {/* PANEL KANAN: FORM LOGIN PILIH AKUN & JABATAN */}
         <div className="lg:col-span-6 p-7 sm:p-9 flex flex-col justify-center space-y-5 bg-[#FAF6F0]">
           <div>
             <h2 className="text-xl font-extrabold text-[#1C1512]">Masuk ke Kitchen Stock</h2>
@@ -924,7 +794,6 @@ export default function App() {
     }, 4500);
   }, []);
 
-  // --- SINKRONISASI SESI SUPABASE AUTH ---
   useEffect(() => {
     if (!supabase) {
       setAuthLoading(false);
@@ -960,7 +829,6 @@ export default function App() {
     };
   }, [supabase]);
 
-  // --- PENGAMBILAN SELURUH DATA REAL-TIME DARI SUPABASE ---
   const refreshAllData = useCallback(async () => {
     if (!supabase || !authUser || isLocalDemoSession) return;
     setDataLoading(true);
@@ -1835,7 +1703,6 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#FAF6F0] text-[#1C1512] flex flex-col lg:flex-row">
-      {/* SIDEBAR ESPRESSO DARK */}
       <aside className="lg:w-64 bg-[#1C1512] text-[#FAF5ED] flex flex-col justify-between shrink-0 border-b lg:border-b-0 lg:border-r border-[#33261F]">
         <div className="p-5 space-y-6">
           <div className="flex items-center justify-between lg:block">
@@ -1881,7 +1748,6 @@ export default function App() {
           </nav>
         </div>
 
-        {/* PROFIL PETUGAS LOGIN & TOMBOL KELUAR */}
         <div className="p-4 border-t border-[#33261F] bg-[#16100E] flex lg:flex-col items-center lg:items-stretch justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-xl bg-[#C88A3B]/20 border border-[#C88A3B]/40 flex items-center justify-center text-[#D9A760] shrink-0">
@@ -1915,9 +1781,7 @@ export default function App() {
         </div>
       </aside>
 
-      {/* KONTEN UTAMA */}
       <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 space-y-6">
-        {/* HEADER HALAMAN */}
         <header className="bg-white rounded-2xl border border-[#E5D7C4] px-5 py-4 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <p className="text-[11px] font-extrabold uppercase tracking-wider text-[#9A6B2F]">
@@ -1929,6 +1793,15 @@ export default function App() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+            <ApiKeyInlineButton
+              onSaved={() =>
+                showNotice(
+                  'API Key Tersimpan',
+                  'API Key ChatGPT tersimpan aman di browser ini dan siap dipakai scan foto.'
+                )
+              }
+            />
+
             <button
               type="button"
               onClick={refreshAllData}
@@ -1949,7 +1822,6 @@ export default function App() {
           </div>
         </header>
 
-        {/* BANNER ERROR QUERY DATABASE */}
         {dataError && (
           <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 flex items-start justify-between gap-3 text-xs">
             <div className="flex items-start gap-2.5">
@@ -1969,7 +1841,6 @@ export default function App() {
           </div>
         )}
 
-        {/* NOTIFIKASI TOAST */}
         {notice && (
           <div className="p-3.5 rounded-2xl bg-emerald-900 text-white shadow-lg flex items-center justify-between gap-3 text-xs">
             <div className="flex items-center gap-2.5">
@@ -1989,7 +1860,6 @@ export default function App() {
           </div>
         )}
 
-        {/* HALAMAN AKTIF */}
         {activeTab === 'dashboard' && (
           <DashboardPage
             items={items}
@@ -2431,7 +2301,6 @@ function SettingAkunPage({
         />
       )}
 
-      {/* ZONA RESET DATA MASA PERCOBAAN (KHUSUS ADMIN & HEAD KITCHEN) */}
       {isHeadOrAdmin && (
         <div className="bg-rose-50/70 rounded-2xl border border-rose-200 p-5 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="space-y-1">
@@ -3443,7 +3312,7 @@ Aturan kategori:
                 Database Daftar Stok Masih Kosong
               </p>
               <p className="text-[11px] text-amber-800 mt-0.5">
-                Anda dapat mengisi otomatis seluruh 58 item katalog dasar APK Salatiga (Ayam Geprek, Beef Dabu-Dabu, Sauce Brown Butter, dll.) ke tabel <code>inventory_items</code> dengan satu klik.
+                Anda dapat mengisi otomatis katalog dasar APK Salatiga (Ayam Geprek, Beef Dabu-Dabu, Chicken Katsu, dll.) ke tabel <code>inventory_items</code> dengan satu klik.
               </p>
             </div>
           </div>
@@ -3460,7 +3329,7 @@ Aturan kategori:
             }}
             className="px-4 py-2 rounded-xl bg-[#1C1512] hover:bg-[#2F231E] text-[#FAF5ED] font-extrabold shrink-0"
           >
-            {seeding ? 'Mengisi Katalog...' : 'Isi 58 Katalog APK Salatiga'}
+            {seeding ? 'Mengisi Katalog...' : 'Isi Katalog Dasar APK Salatiga'}
           </button>
         </div>
       )}
@@ -4718,31 +4587,16 @@ Instruksi penting:
 1. Periksa SETIAP baris pada tabel yang memiliki goresan tally mark di kolom OUT ATAU angka tulisan tangan Total di kanan baris.
 2. Hitung jumlah goresan tally mark (tallyCount) DAN baca angka tulisan tangan di kolom kanan Total (writtenTotal). Tentukan finalQty yang paling akurat.
 3. Cocokkan nama barang dengan Daftar Stok berikut:
-${catalogListText}`;
+${catalogListText}
 
-      const usageSchema = {
-        type: 'OBJECT',
-        properties: {
-          detectedItems: {
-            type: 'ARRAY',
-            items: {
-              type: 'OBJECT',
-              properties: {
-                itemCode: { type: 'STRING' },
-                name: { type: 'STRING' },
-                tallyCount: { type: 'NUMBER' },
-                writtenTotal: { type: 'NUMBER' },
-                finalQty: { type: 'NUMBER' },
-                unit: { type: 'STRING' },
-              },
-              required: ['name', 'tallyCount', 'writtenTotal', 'finalQty'],
-            },
-          },
-        },
-        required: ['detectedItems'],
-      };
+Kembalikan JSON dengan format:
+{
+  "detectedItems": [
+    { "itemCode": "kode barang", "name": "nama barang", "tallyCount": 5, "writtenTotal": 5, "finalQty": 5, "unit": "pack" }
+  ]
+}`;
 
-      const res = await scanImageWithGemini(croppedDataUrl, prompt, usageSchema);
+      const res = await scanImageWithGemini(croppedDataUrl, prompt);
       const detected = Array.isArray(res?.detectedItems) ? res.detectedItems : [];
 
       let matchedCount = 0;
@@ -6214,7 +6068,6 @@ function ImageCropModal({ imageSrc, onCancel, onConfirmCrop }) {
     const sw = (cropBox.width / 100) * natW;
     const sh = (cropBox.height / 100) * natH;
 
-    // Batasi resolusi maksimal 1280px agar payload tidak ditolak Vercel (413) & cepat diproses AI
     const maxDim = 1280;
     const scale = Math.min(1, maxDim / Math.max(sw, sh));
     const canvas = document.createElement('canvas');
@@ -6405,30 +6258,92 @@ function ConfirmDialog({
   );
 }
 
-// ============================================================================
-// 14. LOGO BRANDING & HELPER UTILITAS TANGGAL / STOK / EXPORT
-// ============================================================================
+function ApiKeyInlineButton({ onSaved }) {
+  const [open, setOpen] = useState(false);
+  const [hasKey, setHasKey] = useState(() => Boolean(getSavedOpenAiKey()));
+  const [inputKey, setInputKey] = useState(() => getSavedOpenAiKey());
 
-function ApkLogoMark({ compact = false }) {
+  const handleSave = (e) => {
+    e.preventDefault();
+    saveOpenAiKeyLocally(inputKey);
+    setHasKey(Boolean(inputKey.trim()));
+    setOpen(false);
+    if (inputKey.trim() && onSaved) onSaved();
+  };
+
   return (
-    <div
-      className={`inline-flex items-center gap-2 bg-[#2A201B] border border-[#4A382D] rounded-xl ${
-        compact ? 'px-2.5 py-1.5' : 'px-3 py-1.5'
-      }`}
-    >
-      <span
-        className={`font-black tracking-tighter text-white ${
-          compact ? 'text-lg' : 'text-xl'
+    <>
+      <button
+        type="button"
+        onClick={() => {
+          setInputKey(getSavedOpenAiKey());
+          setOpen(true);
+        }}
+        className={`inline-flex items-center gap-1.5 text-xs font-bold px-3 py-2 rounded-xl border transition-colors ${
+          hasKey
+            ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+            : 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100'
         }`}
       >
-        APK
-      </span>
-      <div className="flex flex-col text-[8px] font-extrabold uppercase leading-tight text-[#D9A760]">
-        <span>ANAK</span>
-        <span>PANAH</span>
-        <span>KOPI</span>
-      </div>
-    </div>
+        <Sparkles className="w-3.5 h-3.5" />
+        <span>{hasKey ? 'Scan Foto: Siap' : 'Pasang Key Scan Foto'}</span>
+      </button>
+
+      {open && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSave}
+            className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4 text-xs"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="text-sm font-extrabold text-slate-900">
+                Pasang API Key ChatGPT (Aman di Browser)
+              </h3>
+              <button
+                type="button"
+                onClick={() => setOpen(false)}
+                className="text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <p className="text-slate-600 leading-relaxed">
+              Key ini <strong>hanya disimpan di browser perangkat Anda</strong> (tidak pernah di-upload ke GitHub/Vercel sehingga tidak akan terblokir).
+            </p>
+
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">
+                Tempel API Key ChatGPT (berawalan <code>sk-...</code>):
+              </label>
+              <input
+                type="password"
+                value={inputKey}
+                onChange={(e) => setInputKey(e.target.value)}
+                placeholder="sk-proj-..."
+                className="w-full px-3.5 py-2.5 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-mono"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setOpen(false)}
+                className="px-4 py-2 rounded-xl border border-slate-200 font-semibold text-slate-600"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-xl bg-[#1C1512] text-[#FAF5ED] font-extrabold"
+              >
+                Simpan Key
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -6557,7 +6472,7 @@ function getPeriodRange(mode) {
   }
 
   if (mode === 'this_week') {
-    const dayOfWeek = (now.getDay() + 6) % 7; // Senin = 0
+    const dayOfWeek = (now.getDay() + 6) % 7;
     const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - dayOfWeek);
     return { startIso: toIsoString(monday), endIso: todayIso, label: 'Minggu Ini' };
   }
@@ -6933,4 +6848,4 @@ function downloadUsageChartImage({ usageRanking, periodLabel, cutoffIso, todayIs
       triggerBlobDownload(blob, `Grafik_Pemakaian_APK_Salatiga_${todayIso}.png`);
     }
   }, 'image/png');
-          }
+    }
