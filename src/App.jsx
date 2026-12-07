@@ -1,4 +1,4 @@
- import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
   LayoutDashboard,
   Package,
@@ -43,8 +43,9 @@ import {
 const HARDCODED_SUPABASE_URL = 'https://nvispglwegtipoudgsck.supabase.co';
 const HARDCODED_SUPABASE_ANON_KEY = 'sb_publishable_yRbMPRJ9dpqfdJw1TLRrtQ_vGvhmBgV';
 
-// Tempel API Key ChatGPT / OpenAI (sk-... / sk-proj-...) atau Groq (gsk_...) Anda di sini:
-const HARDCODED_GEMINI_API_KEY = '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';
+// JANGAN taruh API Key di kode (akan otomatis diblokir GitHub/OpenAI).
+// Simpan API Key di Vercel -> Settings -> Environment Variables dengan nama: OPENAI_API_KEY
+const HARDCODED_GEMINI_API_KEY = '';
 
 const getEnvVar = (key) => {
   try {
@@ -608,99 +609,38 @@ async function scanImageWithGemini(dataUrl, promptText, generationConfig) {
   const mimeMatch = headerPart?.match(/data:(.*?);base64/);
   const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
 
-  // Jalur 1: Jika ada API Key (ChatGPT sk-..., Groq gsk_..., OpenRouter sk-or-..., atau AIzaSy...), panggil /api/scan
-  if (apiKey && !apiKey.startsWith('AQ.')) {
-    try {
-      const proxyRes = await fetch('/api/scan', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          apiKey,
-          promptText,
-          mimeType,
-          base64Data,
-          generationConfig,
-        }),
-      });
+  // Jalur Utama: Panggil /api/scan di Server Vercel (menggunakan OPENAI_API_KEY dari Environment Variables Vercel)
+  try {
+    const proxyRes = await fetch('/api/scan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        apiKey,
+        promptText,
+        mimeType,
+        base64Data,
+        generationConfig,
+      }),
+    });
 
-      if (proxyRes.ok) {
-        const proxyData = await proxyRes.json();
-        const rawText = proxyData?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-        const jsonMatch = rawText.match(/\{[\s\S]*\}/);
-        return JSON.parse(jsonMatch ? jsonMatch[0] : rawText.replace(/```json|```/g, '').trim());
-      } else {
-        const errBody = await proxyRes.json().catch(() => ({}));
-        if (errBody?.error) {
-          throw new Error(errBody.error);
-        }
-      }
-    } catch (err) {
-      // Jika menggunakan key ChatGPT (sk-...) atau Groq (gsk_...), coba panggil langsung dari browser bila /api/scan belum aktif
-      if (apiKey.startsWith('sk-') && !apiKey.startsWith('sk-or-')) {
-        const oaRes = await fetch('https://api.openai.com/v1/chat/completions', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${apiKey}`,
-          },
-          body: JSON.stringify({
-            model: 'gpt-4o-mini',
-            temperature: 0.1,
-            response_format: { type: 'json_object' },
-            messages: [
-              {
-                role: 'user',
-                content: [
-                  { type: 'text', text: `${promptText}\n\nWAJIB balas HANYA dengan JSON valid.` },
-                  { type: 'image_url', image_url: { url: dataUrl, detail: 'high' } },
-                ],
-              },
-            ],
-          }),
-        });
-        const oaData = await oaRes.json().catch(() => ({}));
-        if (!oaRes.ok) {
-          throw new Error(oaData?.error?.message || `OpenAI Error HTTP ${oaRes.status}`);
-        }
-        const rawText = oaData?.choices?.[0]?.message?.content || '{}';
-        return JSON.parse(rawText.replace(/```json|```/g, '').trim());
+    if (proxyRes.ok) {
+      const proxyData = await proxyRes.json();
+      const rawText = proxyData?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+      const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+      return JSON.parse(jsonMatch ? jsonMatch[0] : rawText.replace(/```json|```/g, '').trim());
+    } else {
+      const errBody = await proxyRes.json().catch(() => ({}));
+      if (errBody?.error && !errBody.error.includes('belum diatur')) {
+        throw new Error(errBody.error);
       }
     }
-
-    // Jalur 2: Panggil Groq langsung dari browser jika pakai key gsk_...
-    if (apiKey.startsWith('gsk_')) {
-      try {
-        const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${apiKey}`,
-          },
-          body: JSON.stringify({
-            model: 'meta-llama/llama-4-scout-17b-16e-instruct',
-            temperature: 0.1,
-            response_format: { type: 'json_object' },
-            messages: [
-              {
-                role: 'user',
-                content: [
-                  { type: 'text', text: `${promptText}\n\nWAJIB balas hanya dengan JSON valid.` },
-                  { type: 'image_url', image_url: { url: dataUrl } },
-                ],
-              },
-            ],
-          }),
-        });
-        if (res.ok) {
-          const data = await res.json();
-          const rawText = data?.choices?.[0]?.message?.content || '{}';
-          return JSON.parse(rawText.replace(/```json|```/g, '').trim());
-        }
-      } catch (_) {}
+  } catch (err) {
+    if (err?.message && !err.message.includes('Failed to fetch')) {
+      throw err;
     }
   }
 
-  // Jalur 3 (Pasti Jalan 100% Tanpa API Key & Tanpa Batas Kuota): OCR Lokal langsung di Browser!
+  // Cadangan Otomatis (Jika OPENAI_API_KEY belum diisi di Vercel): OCR Lokal langsung di Browser
   return await runLocalOcrFallback(dataUrl, promptText);
 }
 
@@ -6970,4 +6910,4 @@ function downloadUsageChartImage({ usageRanking, periodLabel, cutoffIso, todayIs
       triggerBlobDownload(blob, `Grafik_Pemakaian_APK_Salatiga_${todayIso}.png`);
     }
   }, 'image/png');
-  }
+                                     }
