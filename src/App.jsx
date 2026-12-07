@@ -465,20 +465,34 @@ function loadTesseractOcr() {
     return Promise.resolve(window.Tesseract);
   }
   if (!tesseractLoaderPromise) {
+    const cdnUrls = [
+      'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js',
+      'https://unpkg.com/tesseract.js@5.1.1/dist/tesseract.min.js',
+    ];
     tesseractLoaderPromise = new Promise((resolve, reject) => {
-      const script = document.createElement('script');
-      script.src = 'https://unpkg.com/tesseract.js@5.1.1/dist/tesseract.min.js';
-      script.async = true;
-      script.crossOrigin = 'anonymous';
-      script.onload = () => {
-        if (window.Tesseract) resolve(window.Tesseract);
-        else reject(new Error('Library OCR tidak terinisialisasi'));
+      let idx = 0;
+      const tryNext = () => {
+        if (idx >= cdnUrls.length) {
+          tesseractLoaderPromise = null;
+          reject(
+            new Error(
+              'Route /api/scan belum aktif di Vercel & mesin OCR cadangan tidak terjangkau. Pastikan file api/scan.js ada di root GitHub dan OPENAI_API_KEY sudah di-Redeploy di Vercel.'
+            )
+          );
+          return;
+        }
+        const script = document.createElement('script');
+        script.src = cdnUrls[idx++];
+        script.async = true;
+        script.crossOrigin = 'anonymous';
+        script.onload = () => {
+          if (window.Tesseract) resolve(window.Tesseract);
+          else tryNext();
+        };
+        script.onerror = () => tryNext();
+        document.head.appendChild(script);
       };
-      script.onerror = () => {
-        tesseractLoaderPromise = null;
-        reject(new Error('Gagal mengunduh mesin OCR lokal. Periksa koneksi internet Anda.'));
-      };
-      document.head.appendChild(script);
+      tryNext();
     });
   }
   return tesseractLoaderPromise;
@@ -628,11 +642,11 @@ async function scanImageWithGemini(dataUrl, promptText, generationConfig) {
       const rawText = proxyData?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
       const jsonMatch = rawText.match(/\{[\s\S]*\}/);
       return JSON.parse(jsonMatch ? jsonMatch[0] : rawText.replace(/```json|```/g, '').trim());
-    } else {
+    } else if (proxyRes.status !== 404) {
       const errBody = await proxyRes.json().catch(() => ({}));
-      if (errBody?.error && !errBody.error.includes('belum diatur')) {
-        throw new Error(errBody.error);
-      }
+      throw new Error(
+        errBody?.error || `Server Vercel /api/scan merespons error HTTP ${proxyRes.status}`
+      );
     }
   } catch (err) {
     if (err?.message && !err.message.includes('Failed to fetch')) {
@@ -640,7 +654,7 @@ async function scanImageWithGemini(dataUrl, promptText, generationConfig) {
     }
   }
 
-  // Cadangan Otomatis (Jika OPENAI_API_KEY belum diisi di Vercel): OCR Lokal langsung di Browser
+  // Cadangan Otomatis (Jika route /api/scan belum aktif / lokal): OCR Lokal di Browser
   return await runLocalOcrFallback(dataUrl, promptText);
 }
 
@@ -6910,4 +6924,4 @@ function downloadUsageChartImage({ usageRanking, periodLabel, cutoffIso, todayIs
       triggerBlobDownload(blob, `Grafik_Pemakaian_APK_Salatiga_${todayIso}.png`);
     }
   }, 'image/png');
-                                     }
+          }
