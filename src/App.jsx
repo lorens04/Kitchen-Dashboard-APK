@@ -37,37 +37,37 @@ import {
 } from 'lucide-react';
 
 // ============================================================================
-// 1. KONFIGURASI SUPABASE & OPENAI API KEY (DISIMPAN AMAN DI LOCALSTORAGE)
+// 1. KONFIGURASI SUPABASE & API KEY CHATGPT (TERSIMPAN PERMANEN DI BROWSER)
 // ============================================================================
 
 const HARDCODED_SUPABASE_URL = 'https://nvispglwegtipoudgsck.supabase.co';
 const HARDCODED_SUPABASE_ANON_KEY = 'sb_publishable_yRbMPRJ9dpqfdJw1TLRrtQ_vGvhmBgV';
 
-const LOCAL_OPENAI_KEY_STORAGE = 'apk_kitchen_openai_api_key';
+const OPENAI_KEY_STORAGE = 'apk_kitchen_openai_key';
 
-const getSavedOpenAiKey = () => {
+const getSavedApiKey = () => {
   try {
-    return (window.localStorage.getItem(LOCAL_OPENAI_KEY_STORAGE) || '').trim();
+    return (window.localStorage.getItem(OPENAI_KEY_STORAGE) || '').trim();
   } catch (_) {
     return '';
   }
 };
 
-const saveOpenAiKeyLocally = (key) => {
+const setSavedApiKey = (key) => {
   try {
     if (key && key.trim()) {
-      window.localStorage.setItem(LOCAL_OPENAI_KEY_STORAGE, key.trim());
+      window.localStorage.setItem(OPENAI_KEY_STORAGE, key.trim());
     } else {
-      window.localStorage.removeItem(LOCAL_OPENAI_KEY_STORAGE);
+      window.localStorage.removeItem(OPENAI_KEY_STORAGE);
     }
   } catch (_) {}
 };
 
 async function scanImageWithGemini(dataUrl, promptText) {
-  const apiKey = getSavedOpenAiKey();
+  const apiKey = getSavedApiKey();
   if (!apiKey) {
     throw new Error(
-      'API Key ChatGPT belum diisi. Klik tombol "Pasang Key Scan Foto" di pojok kanan atas, lalu tempelkan key sk-... Anda.'
+      'API Key belum diisi. Klik tombol "API Key Scan" di pojok kanan atas untuk memasukkan key Anda sekali saja.'
     );
   }
 
@@ -87,7 +87,7 @@ async function scanImageWithGemini(dataUrl, promptText) {
           content: [
             {
               type: 'text',
-              text: `${promptText}\n\nWAJIB balas HANYA dengan objek JSON yang valid.`,
+              text: `${promptText}\n\nWAJIB balas HANYA dengan objek JSON valid.`,
             },
             {
               type: 'image_url',
@@ -105,7 +105,7 @@ async function scanImageWithGemini(dataUrl, promptText) {
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     throw new Error(
-      data?.error?.message || `OpenAI menolak permintaan (HTTP ${response.status}).`
+      data?.error?.message || `Gagal memproses foto (HTTP ${response.status}). Periksa kembali API Key Anda.`
     );
   }
 
@@ -1796,8 +1796,8 @@ export default function App() {
             <ApiKeyInlineButton
               onSaved={() =>
                 showNotice(
-                  'API Key Tersimpan',
-                  'API Key ChatGPT tersimpan aman di browser ini dan siap dipakai scan foto.'
+                  'API Key Tersimpan Permanen',
+                  'API Key disimpan di browser perangkat ini sehingga tidak perlu dimasukkan berulang kali.'
                 )
               }
             />
@@ -6260,15 +6260,16 @@ function ConfirmDialog({
 
 function ApiKeyInlineButton({ onSaved }) {
   const [open, setOpen] = useState(false);
-  const [hasKey, setHasKey] = useState(() => Boolean(getSavedOpenAiKey()));
-  const [inputKey, setInputKey] = useState(() => getSavedOpenAiKey());
+  const [hasKey, setHasKey] = useState(() => Boolean(getSavedApiKey()));
+  const [inputKey, setInputKey] = useState(() => getSavedApiKey());
 
   const handleSave = (e) => {
     e.preventDefault();
-    saveOpenAiKeyLocally(inputKey);
-    setHasKey(Boolean(inputKey.trim()));
+    setSavedApiKey(inputKey);
+    const exists = Boolean(inputKey.trim());
+    setHasKey(exists);
     setOpen(false);
-    if (inputKey.trim() && onSaved) onSaved();
+    if (exists && onSaved) onSaved();
   };
 
   return (
@@ -6276,7 +6277,7 @@ function ApiKeyInlineButton({ onSaved }) {
       <button
         type="button"
         onClick={() => {
-          setInputKey(getSavedOpenAiKey());
+          setInputKey(getSavedApiKey());
           setOpen(true);
         }}
         className={`inline-flex items-center gap-1.5 text-xs font-bold px-3 py-2 rounded-xl border transition-colors ${
@@ -6286,7 +6287,7 @@ function ApiKeyInlineButton({ onSaved }) {
         }`}
       >
         <Sparkles className="w-3.5 h-3.5" />
-        <span>{hasKey ? 'Scan Foto: Siap' : 'Pasang Key Scan Foto'}</span>
+        <span>{hasKey ? 'API Key: Tersimpan' : 'Isi API Key Scan'}</span>
       </button>
 
       {open && (
@@ -6297,7 +6298,7 @@ function ApiKeyInlineButton({ onSaved }) {
           >
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h3 className="text-sm font-extrabold text-slate-900">
-                Pasang API Key ChatGPT (Aman di Browser)
+                Pengaturan API Key Scan Foto
               </h3>
               <button
                 type="button"
@@ -6309,13 +6310,11 @@ function ApiKeyInlineButton({ onSaved }) {
             </div>
 
             <p className="text-slate-600 leading-relaxed">
-              Key ini <strong>hanya disimpan di browser perangkat Anda</strong> (tidak pernah di-upload ke GitHub/Vercel sehingga tidak akan terblokir).
+              Masukkan API Key ChatGPT (<code>sk-...</code>) Anda sekali saja. Key otomatis tersimpan di browser perangkat ini sehingga tidak perlu diisi ulang saat membuka web kembali.
             </p>
 
             <div>
-              <label className="block font-bold text-slate-700 mb-1">
-                Tempel API Key ChatGPT (berawalan <code>sk-...</code>):
-              </label>
+              <label className="block font-bold text-slate-700 mb-1">API Key:</label>
               <input
                 type="password"
                 value={inputKey}
@@ -6337,7 +6336,7 @@ function ApiKeyInlineButton({ onSaved }) {
                 type="submit"
                 className="px-4 py-2 rounded-xl bg-[#1C1512] text-[#FAF5ED] font-extrabold"
               >
-                Simpan Key
+                Simpan Permanen
               </button>
             </div>
           </form>
@@ -6848,4 +6847,4 @@ function downloadUsageChartImage({ usageRanking, periodLabel, cutoffIso, todayIs
       triggerBlobDownload(blob, `Grafik_Pemakaian_APK_Salatiga_${todayIso}.png`);
     }
   }, 'image/png');
-      }
+             }
