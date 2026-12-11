@@ -37,7 +37,7 @@ import {
 } from 'lucide-react';
 
 // ============================================================================
-// 1. KONFIGURASI SUPABASE & API KEY CHATGPT (TERSIMPAN PERMANEN DI BROWSER)
+// 1. KONFIGURASI SUPABASE & API KEY GEMINI / OPENROUTER (TERSIMPAN DI BROWSER)
 // ============================================================================
 
 const HARDCODED_SUPABASE_URL = 'https://nvispglwegtipoudgsck.supabase.co';
@@ -67,17 +67,90 @@ async function scanImageWithGemini(dataUrl, promptText) {
   const apiKey = getSavedApiKey();
   if (!apiKey) {
     throw new Error(
-      'API Key belum diisi. Klik tombol "Isi API Key Scan" di pojok kanan atas untuk memasukkan key OpenRouter Anda sekali saja.'
+      'API Key belum diisi. Klik tombol "Isi API Key Scan" di pojok kanan atas untuk memasukkan API Key Anda sekali saja.'
     );
   }
 
+  // 1. Jalur Google Gemini / Vertex AI Express API Key (AIza... atau AQ....)
+  if (apiKey.startsWith('AIza') || apiKey.startsWith('AQ.')) {
+    const base64Data = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+    const mimeMatch = dataUrl.match(/^data:(image\/[a-zA-Z+]+);base64,/);
+    const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+
+    const isVertexKey = apiKey.startsWith('AQ.');
+    const geminiModels = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+    let lastGeminiErr = 'Gagal memanggil Google Gemini Vision API.';
+
+    for (const model of geminiModels) {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 15000);
+
+      const endpointUrl = isVertexKey
+        ? `https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:generateContent?key=${encodeURIComponent(
+            apiKey
+          )}`
+        : `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
+            apiKey
+          )}`;
+
+      try {
+        const res = await fetch(endpointUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  { text: promptText },
+                  {
+                    inlineData: {
+                      mimeType,
+                      data: base64Data,
+                    },
+                  },
+                ],
+              },
+            ],
+            generationConfig: {
+              temperature: 0.1,
+              responseMimeType: 'application/json',
+            },
+          }),
+        });
+
+        clearTimeout(timeoutId);
+        const data = await res.json().catch(() => ({}));
+
+        if (res.ok) {
+          const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+          const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+          return JSON.parse(jsonMatch ? jsonMatch[0] : rawText.replace(/```json|```/g, '').trim());
+        }
+
+        lastGeminiErr = data?.error?.message || `Gemini HTTP ${res.status} (${model})`;
+        if (res.status === 400 || res.status === 403) break;
+      } catch (err) {
+        clearTimeout(timeoutId);
+        lastGeminiErr =
+          err?.name === 'AbortError'
+            ? `Timeout pada ${model}, mencoba cadangan...`
+            : err?.message || lastGeminiErr;
+      }
+    }
+
+    throw new Error(lastGeminiErr);
+  }
+
+  // 2. Jalur Cadangan: OpenRouter (sk-or-...) atau OpenAI (sk-...)
   const isOpenRouter = apiKey.startsWith('sk-or-');
   const modelsToTry = isOpenRouter
     ? [
-        'google/gemma-3-27b-it:free',
         'google/gemma-3-12b-it:free',
-        'meta-llama/llama-3.2-11b-vision-instruct:free',
         'qwen/qwen2.5-vl-72b-instruct:free',
+        'google/gemma-3-27b-it:free',
+        'meta-llama/llama-3.2-11b-vision-instruct:free',
         'openrouter/free',
       ]
     : ['gpt-4o-mini'];
@@ -89,58 +162,73 @@ async function scanImageWithGemini(dataUrl, promptText) {
   let lastErrorMsg = 'Gagal memproses foto. Periksa kembali API Key Anda.';
 
   for (const model of modelsToTry) {
-    const headers = {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
-    };
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 12000);
 
-    if (isOpenRouter) {
-      headers['HTTP-Referer'] = window.location.origin || 'https://kitchendashboardapk-niine.vercel.app';
-      headers['X-Title'] = 'Kitchen Stock APK Salatiga';
-    }
+    try {
+      const headers = {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      };
 
-    const bodyPayload = {
-      model,
-      temperature: 0.1,
-      messages: [
-        {
-          role: 'user',
-          content: [
-            {
-              type: 'text',
-              text: `${promptText}\n\nWAJIB balas HANYA dengan objek JSON valid tanpa teks tambahan atau markdown.`,
-            },
-            {
-              type: 'image_url',
-              image_url: {
-                url: dataUrl,
+      if (isOpenRouter) {
+        headers['HTTP-Referer'] = window.location.origin || 'https://kitchendashboardapk-niine.vercel.app';
+        headers['X-Title'] = 'Kitchen Stock APK Salatiga';
+      }
+
+      const bodyPayload = {
+        model,
+        temperature: 0.1,
+        max_tokens: 1200,
+        messages: [
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'text',
+                text: `${promptText}\n\nWAJIB balas HANYA dengan objek JSON valid tanpa teks tambahan atau markdown.`,
               },
-            },
-          ],
-        },
-      ],
-    };
+              {
+                type: 'image_url',
+                image_url: {
+                  url: dataUrl,
+                },
+              },
+            ],
+          },
+        ],
+      };
 
-    if (!isOpenRouter) {
-      bodyPayload.response_format = { type: 'json_object' };
-    }
+      if (!isOpenRouter) {
+        bodyPayload.response_format = { type: 'json_object' };
+      }
 
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(bodyPayload),
-    });
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(bodyPayload),
+        signal: controller.signal,
+      });
 
-    const data = await response.json().catch(() => ({}));
-    if (response.ok) {
-      const rawText = data?.choices?.[0]?.message?.content || '{}';
-      const jsonMatch = rawText.match(/\{[\s\S]*\}/);
-      return JSON.parse(jsonMatch ? jsonMatch[0] : rawText.replace(/```json|```/g, '').trim());
-    }
+      clearTimeout(timeoutId);
 
-    lastErrorMsg = data?.error?.message || `HTTP ${response.status} (${model})`;
-    if (response.status === 401) {
-      break;
+      const data = await response.json().catch(() => ({}));
+      if (response.ok) {
+        const rawText = data?.choices?.[0]?.message?.content || '{}';
+        const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+        return JSON.parse(jsonMatch ? jsonMatch[0] : rawText.replace(/```json|```/g, '').trim());
+      }
+
+      lastErrorMsg = data?.error?.message || `HTTP ${response.status} (${model})`;
+      if (response.status === 401) {
+        break;
+      }
+    } catch (err) {
+      clearTimeout(timeoutId);
+      lastErrorMsg =
+        err?.name === 'AbortError'
+          ? `Timeout pada model ${model}, beralih ke model cadangan...`
+          : err?.message || lastErrorMsg;
     }
   }
 
@@ -1488,11 +1576,40 @@ export default function App() {
   };
 
   const handleUpdateItem = async (updated) => {
+    const canEditStockDirect =
+      currentUserProfile?.role === 'Admin' || currentUserProfile?.role === 'Head Kitchen';
+    const oldItem = items.find((i) => i.id === updated.id);
+    const parsedNewStock =
+      updated.stock !== undefined && updated.stock !== ''
+        ? Number(updated.stock)
+        : Number(oldItem?.stock || 0);
+    const stockChanged =
+      canEditStockDirect &&
+      oldItem &&
+      !Number.isNaN(parsedNewStock) &&
+      parsedNewStock !== Number(oldItem.stock);
+
     if (!supabase || isLocalDemoSession) {
-      setItems((prev) => prev.map((it) => (it.id === updated.id ? updated : it)));
-      showNotice('Barang Diperbarui', `Data "${updated.name}" diperbarui.`);
+      setItems((prev) =>
+        prev.map((it) =>
+          it.id === updated.id
+            ? {
+                ...it,
+                ...updated,
+                stock: stockChanged ? Math.max(0, parsedNewStock) : it.stock,
+              }
+            : it
+        )
+      );
+      showNotice(
+        'Barang Diperbarui',
+        stockChanged
+          ? `Data "${updated.name}" diperbarui & stok sistem disesuaikan menjadi ${parsedNewStock} ${updated.unit}.`
+          : `Data "${updated.name}" diperbarui.`
+      );
       return;
     }
+
     const { error } = await supabase
       .from('inventory_items')
       .update({
@@ -1509,8 +1626,101 @@ export default function App() {
       return;
     }
 
+    if (stockChanged) {
+      const { error: adjError } = await supabase.rpc('record_stock_adjustment', {
+        p_item_id: updated.id,
+        p_new_physical_stock: Math.max(0, parsedNewStock),
+        p_unit: updated.unit || oldItem.unit || 'pcs',
+        p_transaction_date: getTodayIso(),
+        p_reason: `Edit stok langsung di Daftar Stok (${oldItem.stock} → ${parsedNewStock}) oleh ${currentUserProfile.name} (${currentUserProfile.role})`,
+      });
+
+      if (adjError) {
+        showNotice(
+          'Detail Tersimpan, Stok Gagal Diubah',
+          `Detail barang diperbarui, namun penyesuaian stok gagal: ${adjError.message}`
+        );
+        await refreshAllData();
+        return;
+      }
+    }
+
     await refreshAllData();
-    showNotice('Barang Diperbarui', `Data "${updated.name}" telah diperbarui di database.`);
+    showNotice(
+      'Barang Diperbarui',
+      stockChanged
+        ? `Data "${updated.name}" diperbarui dan Stok Sistem disesuaikan menjadi ${parsedNewStock} ${updated.unit}.`
+        : `Data "${updated.name}" telah diperbarui di database.`
+    );
+  };
+
+  const handleEditStockInTransaction = async (
+    trx,
+    { newQty, newUnit, newBatchCode, newExpiryDate, editReason }
+  ) => {
+    const parsedQty = Number(newQty);
+    if (Number.isNaN(parsedQty) || parsedQty <= 0) {
+      throw new Error('Jumlah barang masuk yang baru harus lebih dari 0.');
+    }
+
+    if (!supabase || isLocalDemoSession) {
+      const diff = parsedQty - Number(trx.qty || 0);
+      setItems((prev) =>
+        prev.map((it) =>
+          it.id === trx.itemId ? { ...it, stock: Math.max(0, Number(it.stock) + diff) } : it
+        )
+      );
+      setTransactions((prev) =>
+        prev.map((t) =>
+          t.id === trx.id
+            ? {
+                ...t,
+                qty: parsedQty,
+                signedQty: parsedQty,
+                unit: newUnit || t.unit,
+                batchCode: newBatchCode ?? t.batchCode,
+                expiryDate: newExpiryDate || t.expiryDate,
+              }
+            : t
+        )
+      );
+      showNotice(
+        'Barang Masuk Diperbarui',
+        `Jumlah "${trx.itemName}" diubah dari ${trx.qty} menjadi ${parsedQty} ${newUnit || trx.unit}.`
+      );
+      return;
+    }
+
+    const { error: revErr } = await supabase.rpc('reverse_stock_transaction', {
+      p_transaction_id: trx.id,
+      p_reason:
+        editReason ||
+        `Edit jumlah barang masuk (${trx.qty} → ${parsedQty} ${newUnit || trx.unit}) oleh ${currentUserProfile.name}`,
+    });
+
+    if (revErr) {
+      throw new Error(`Gagal membatalkan entri lama: ${revErr.message}`);
+    }
+
+    const { error: inErr } = await supabase.rpc('record_stock_in', {
+      p_item_id: trx.itemId,
+      p_quantity: parsedQty,
+      p_unit: newUnit || trx.unit,
+      p_batch_code: newBatchCode || trx.batchCode || 'DO-KOREKSI',
+      p_expiry_date: newExpiryDate || trx.expiryDate || null,
+      p_transaction_date: trx.date || getTodayIso(),
+      p_notes: `Koreksi Barang Masuk (${trx.qty} → ${parsedQty}): ${editReason || 'Penyesuaian jumlah'}`,
+    });
+
+    if (inErr) {
+      throw new Error(`Gagal menyimpan jumlah baru: ${inErr.message}`);
+    }
+
+    await refreshAllData();
+    showNotice(
+      'Jumlah Barang Masuk Diperbarui',
+      `"${trx.itemName}" disesuaikan dari ${trx.qty} menjadi ${parsedQty} ${newUnit || trx.unit}.`
+    );
   };
 
   const handleDeleteItem = async (id) => {
@@ -1921,6 +2131,7 @@ export default function App() {
             items={items}
             batches={batches}
             transactions={transactions}
+            currentUser={currentUserProfile}
             onAddItem={handleAddItem}
             onBulkAddItems={handleBulkAddItems}
             onSeedApkCatalog={handleSeedApkCatalog}
@@ -1939,6 +2150,7 @@ export default function App() {
             currentUser={currentUserProfile}
             canApproveAudit={canApproveAudit}
             onConfirmStockIn={handleConfirmStockIn}
+            onEditStockInTransaction={handleEditStockInTransaction}
             onReverseTransaction={handleReverseTransaction}
             showNotice={showNotice}
           />
@@ -3240,13 +3452,14 @@ function GrafikPemakaianPage({ items, transactions, showNotice }) {
 }
 
 // ============================================================================
-// 7. HALAMAN DAFTAR STOK
+// 7. HALAMAN DAFTAR STOK (ADMIN & HEAD KITCHEN BISA UBAH STOK SISTEM SAAT EDIT)
 // ============================================================================
 
 function DaftarStokPage({
   items,
   batches,
   transactions,
+  currentUser,
   onAddItem,
   onBulkAddItems,
   onSeedApkCatalog,
@@ -3255,6 +3468,9 @@ function DaftarStokPage({
   onBulkDeleteItems,
   showNotice,
 }) {
+  const canEditStockDirect =
+    currentUser?.role === 'Admin' || currentUser?.role === 'Head Kitchen';
+
   const [search, setSearch] = useState('');
   const [catFilter, setCatFilter] = useState('Semua');
   const [selectedIds, setSelectedIds] = useState([]);
@@ -3520,7 +3736,11 @@ Aturan kategori:
                           type="button"
                           onClick={() => setEditingItem(it)}
                           className="p-1.5 rounded-lg border border-slate-200 hover:bg-amber-50 text-amber-700"
-                          title="Ubah Barang"
+                          title={
+                            canEditStockDirect
+                              ? 'Ubah Barang & Stok Sistem'
+                              : 'Ubah Detail Barang'
+                          }
                         >
                           <Edit3 className="w-3.5 h-3.5" />
                         </button>
@@ -3565,6 +3785,7 @@ Aturan kategori:
           title={`Ubah Barang — ${editingItem.name}`}
           initialData={editingItem}
           isEdit
+          canEditStockDirect={canEditStockDirect}
           onClose={() => setEditingItem(null)}
           onSave={async (data) => {
             await onUpdateItem({ ...editingItem, ...data });
@@ -3710,13 +3931,22 @@ Aturan kategori:
   );
 }
 
-function ItemFormModal({ title, initialData, isEdit = false, onClose, onSave }) {
+function ItemFormModal({
+  title,
+  initialData,
+  isEdit = false,
+  canEditStockDirect = false,
+  onClose,
+  onSave,
+}) {
   const [itemCode, setItemCode] = useState(initialData?.itemCode || 'PF-KTC-001');
   const [name, setName] = useState(initialData?.name || '');
   const [category, setCategory] = useState(initialData?.category || 'Basah');
   const [stock, setStock] = useState(initialData?.stock ?? 0);
   const [unit, setUnit] = useState(initialData?.unit || 'pcs');
   const [minStock, setMinStock] = useState(initialData?.minStock ?? 10);
+
+  const isStockEditable = !isEdit || canEditStockDirect;
 
   const handleSubmit = (e) => {
     e.preventDefault();
@@ -3725,7 +3955,7 @@ function ItemFormModal({ title, initialData, isEdit = false, onClose, onSave }) 
       itemCode: itemCode.trim() || 'KTC-001',
       name: name.trim(),
       category,
-      stock: Number(stock || 0),
+      stock: isStockEditable ? Number(stock || 0) : Number(initialData?.stock ?? 0),
       unit: unit.trim() || 'pcs',
       minStock: Number(minStock || 0),
     });
@@ -3792,10 +4022,14 @@ function ItemFormModal({ title, initialData, isEdit = false, onClose, onSave }) 
               type="number"
               step="any"
               min="0"
-              disabled={isEdit}
+              disabled={!isStockEditable}
               value={stock}
               onChange={(e) => setStock(e.target.value)}
-              className="w-full px-3 py-2 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-extrabold disabled:bg-slate-100"
+              className={`w-full px-3 py-2 rounded-xl font-extrabold ${
+                isEdit && canEditStockDirect
+                  ? 'bg-amber-50/70 text-slate-900 border-2 border-[#C88A3B] focus:outline-none focus:ring-2 focus:ring-[#C88A3B]/40'
+                  : 'bg-white text-slate-900 border border-[#DFD2C0] disabled:bg-slate-100 disabled:text-slate-400'
+              }`}
             />
           </div>
           <div>
@@ -3827,9 +4061,15 @@ function ItemFormModal({ title, initialData, isEdit = false, onClose, onSave }) 
           </div>
         </div>
 
-        {isEdit && (
+        {isEdit && canEditStockDirect && (
+          <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 px-3 py-2 rounded-xl font-semibold">
+            *Sebagai Admin / Head Kitchen, Anda dapat mengubah langsung angka <strong>Stok Sistem</strong>. Perubahan otomatis tercatat sebagai transaksi <code>ADJUSTMENT</code> di database.
+          </p>
+        )}
+
+        {isEdit && !canEditStockDirect && (
           <p className="text-[11px] text-slate-500">
-            *Jumlah stok hanya berubah melalui transaksi Barang Masuk, Pemakaian Shift, atau Penyesuaian Evaluasi/SO.
+            *Kolom Stok Sistem terkunci (hanya <strong>Admin</strong> dan <strong>Head Kitchen</strong> yang dapat mengubah stok langsung saat edit barang).
           </p>
         )}
 
@@ -4044,7 +4284,7 @@ function ItemSearchSelect({ items, selectedItemId, onSelectItem }) {
 }
 
 // ============================================================================
-// 9. HALAMAN BARANG MASUK
+// 9. HALAMAN BARANG MASUK (DENGAN TOMBOL EDIT JUMLAH SETELAH KONFIRMASI)
 // ============================================================================
 
 function BarangMasukPage({
@@ -4054,6 +4294,7 @@ function BarangMasukPage({
   currentUser,
   canApproveAudit,
   onConfirmStockIn,
+  onEditStockInTransaction,
   onReverseTransaction,
   showNotice,
 }) {
@@ -4086,6 +4327,7 @@ function BarangMasukPage({
   const [isScanningSurat, setIsScanningSurat] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
+  const [editingTrx, setEditingTrx] = useState(null);
   const [reversingTrx, setReversingTrx] = useState(null);
 
   const addRow = () => {
@@ -4124,35 +4366,49 @@ function BarangMasukPage({
     setCropRawImage(null);
     setIsScanningSurat(true);
     try {
-      const catalogListText = items
-        .map((i) => `- Kode: "${i.itemCode}", Nama: "${i.name}", Satuan Default: "${i.unit}"`)
-        .join('\n');
+      const prompt = `Baca foto Surat Jalan ini dan ekstrak seluruh item barang ke dalam format JSON valid tanpa markdown tambahan.
+Setiap item harus memiliki field:
+- "kode": string (kode barang)
+- "nama": string (nama barang lengkap)
+- "qty": number (angka kuantitas saja, abaikan tanda centang atau coretan di samping angka)
+- "satuan": string (satuan barang, misalnya Kg, pack, Botol, Kaleng, Dus, Loyang, Loaf, Butir, PCS)
 
-      const prompt = `Kamu membaca foto Surat Jalan Kapital Logistik untuk dapur Anak Panah Kopi Salatiga.
-HANYA cocokkan barang yang ada di Daftar Stok berikut (abaikan barang lain yang tidak ada di daftar ini):
-${catalogListText}
+Abaikan header alamat, tanggal, nomor DO, tanda tangan, dan ringkasan total di bagian bawah. Jika ada angka yang meragukan, sertakan field "catatan" singkat.
 
-Kembalikan JSON dengan format:
+Kembalikan objek JSON dengan struktur:
 {
-  "doNumber": "nomor DO jika terbaca",
-  "matchedItems": [
-    { "itemCode": "kode barang yang cocok", "name": "nama barang", "qty": 10, "unit": "pack/pcs/kg" }
+  "items": [
+    { "kode": "kode barang", "nama": "nama barang lengkap", "qty": 10, "satuan": "PCS", "catatan": "opsional jika angka meragukan" }
   ]
 }`;
 
       const res = await scanImageWithGemini(croppedDataUrl, prompt);
-      const matched = Array.isArray(res?.matchedItems) ? res.matchedItems : [];
-      const doNum = res?.doNumber || 'DO.2026.12.001';
+      const extracted = Array.isArray(res?.items)
+        ? res.items
+        : Array.isArray(res?.matchedItems)
+        ? res.matchedItems
+        : [];
+      const doNum = `DO.${date.replace(/-/g, '.')}`;
 
       const mappedRows = [];
-      matched.forEach((m, idx) => {
-        const found = findBestMatchingStockItem(items, m.itemCode, m.name);
+      const doubtfulNotes = [];
+
+      extracted.forEach((m, idx) => {
+        const rawKode = m.kode || m.itemCode || '';
+        const rawNama = m.nama || m.name || '';
+        const rawQty = Number(m.qty || 0);
+        const rawSatuan = m.satuan || m.unit || '';
+
+        const found = findBestMatchingStockItem(items, rawKode, rawNama);
         if (found) {
+          if (m.catatan) {
+            doubtfulNotes.push(`${found.name}: ${m.catatan}`);
+          }
           mappedRows.push({
             rowId: `scan-${Date.now()}-${idx}`,
             itemId: found.id,
-            qty: String(m.qty || 1),
-            unit: m.unit || found.unit,
+            qty: String(rawQty || 1),
+            unit: rawSatuan || found.unit,
             batchCode: doNum,
             expiryDate: getOffsetDateIso(7),
           });
@@ -4161,10 +4417,16 @@ Kembalikan JSON dengan format:
 
       if (mappedRows.length > 0) {
         setRows(mappedRows);
-        setNote(`Surat Jalan Kapital Logistik (${doNum})`);
+        setNote(
+          doubtfulNotes.length > 0
+            ? `Surat Jalan (${doNum}) • Cek catatan: ${doubtfulNotes.join('; ')}`
+            : `Penerimaan Surat Jalan (${doNum})`
+        );
         showNotice(
-          'Surat Kapitalan Terbaca',
-          `${mappedRows.length} barang yang cocok dengan Daftar Stok otomatis diisikan ke form.`
+          'Surat Jalan Terbaca',
+          doubtfulNotes.length > 0
+            ? `${mappedRows.length} barang terisi otomatis. Perhatian angka meragukan: ${doubtfulNotes.join('; ')}`
+            : `${mappedRows.length} barang yang cocok dengan Daftar Stok otomatis diisikan ke form.`
         );
       } else {
         showNotice(
@@ -4465,12 +4727,12 @@ Kembalikan JSON dengan format:
       </div>
 
       <div className="bg-white rounded-2xl border border-[#E5D7C4] p-5 shadow-2xs space-y-3">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
           <h3 className="text-sm font-extrabold text-[#1C1512]">
             Riwayat Barang Masuk (Ledger Database)
           </h3>
           <span className="text-[11px] text-slate-500">
-            *Koreksi dilakukan via Reversal aman (jejak audit tidak dihapus)
+            *Klik tombol <strong>Edit</strong> untuk langsung menyesuaikan jumlah barang masuk tanpa ketik ulang
           </span>
         </div>
         <div className="overflow-x-auto">
@@ -4483,7 +4745,7 @@ Kembalikan JSON dengan format:
                 <th className="py-2.5 px-3 font-semibold">Batch / DO</th>
                 <th className="py-2.5 px-3 font-semibold">Expired</th>
                 <th className="py-2.5 px-3 font-semibold">Petugas</th>
-                <th className="py-2.5 px-3 font-semibold text-right">Koreksi</th>
+                <th className="py-2.5 px-3 font-semibold text-right">Aksi</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -4509,16 +4771,29 @@ Kembalikan JSON dengan format:
                   <td className="py-2.5 px-3 text-slate-600">{formatDateID(trx.expiryDate)}</td>
                   <td className="py-2.5 px-3 text-slate-500">{trx.staff}</td>
                   <td className="py-2.5 px-3 text-right">
-                    {!trx.isReversed && trx.type === 'MASUK' && canApproveAudit ? (
-                      <button
-                        type="button"
-                        onClick={() => setReversingTrx(trx)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-amber-50 text-amber-800 font-bold"
-                        title="Buat Transaksi Pembalik (Reversal)"
-                      >
-                        <RotateCcw className="w-3 h-3" />
-                        <span>Reversal</span>
-                      </button>
+                    {!trx.isReversed && trx.type === 'MASUK' ? (
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setEditingTrx(trx)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-800 font-bold"
+                          title="Edit Jumlah Barang Masuk"
+                        >
+                          <Edit3 className="w-3 h-3" />
+                          <span>Edit</span>
+                        </button>
+                        {canApproveAudit && (
+                          <button
+                            type="button"
+                            onClick={() => setReversingTrx(trx)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-amber-50 text-amber-800 font-bold"
+                            title="Buat Transaksi Pembalik (Reversal)"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>Reversal</span>
+                          </button>
+                        )}
+                      </div>
                     ) : (
                       <span className="text-[11px] text-slate-400">-</span>
                     )}
@@ -4542,6 +4817,17 @@ Kembalikan JSON dengan format:
           imageSrc={cropRawImage}
           onCancel={() => setCropRawImage(null)}
           onConfirmCrop={handleProcessSuratKapitalan}
+        />
+      )}
+
+      {editingTrx && (
+        <EditStockInDialog
+          trx={editingTrx}
+          onCancel={() => setEditingTrx(null)}
+          onConfirm={async (updatedData) => {
+            await onEditStockInTransaction(editingTrx, updatedData);
+            setEditingTrx(null);
+          }}
         />
       )}
 
@@ -5902,6 +6188,149 @@ function StockOpnamePage({
 // 13. KOMPONEN MODAL PENDUKUNG
 // ============================================================================
 
+function EditStockInDialog({ trx, onCancel, onConfirm }) {
+  const [newQty, setNewQty] = useState(String(trx.qty ?? ''));
+  const [newUnit, setNewUnit] = useState(trx.unit || 'pcs');
+  const [newBatchCode, setNewBatchCode] = useState(trx.batchCode || '');
+  const [newExpiryDate, setNewExpiryDate] = useState(trx.expiryDate || '');
+  const [editReason, setEditReason] = useState('Penyesuaian jumlah barang masuk');
+  const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setErrorMsg('');
+    if (Number(newQty) <= 0) {
+      setErrorMsg('Jumlah barang harus lebih dari 0.');
+      return;
+    }
+    setLoading(true);
+    try {
+      await onConfirm({
+        newQty: Number(newQty),
+        newUnit,
+        newBatchCode,
+        newExpiryDate,
+        editReason,
+      });
+    } catch (err) {
+      setErrorMsg(err.message || 'Gagal menyimpan perubahan barang masuk.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-4">
+      <form
+        onSubmit={handleSubmit}
+        className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-slate-200 space-y-4 text-xs"
+      >
+        <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-sky-50 text-sky-700 flex items-center justify-center shrink-0">
+              <Edit3 className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-sm font-extrabold text-slate-900">Edit Jumlah Barang Masuk</h3>
+              <p className="text-[11px] text-slate-500 font-semibold">
+                {trx.itemName} (Sebelumnya: {trx.qty} {trx.unit})
+              </p>
+            </div>
+          </div>
+          <button type="button" onClick={onCancel} className="text-slate-400 hover:text-slate-700">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Jumlah Baru</label>
+            <input
+              type="number"
+              step="any"
+              min="0.01"
+              required
+              autoFocus
+              value={newQty}
+              onChange={(e) => setNewQty(e.target.value)}
+              className="w-full px-3 py-2 bg-white text-slate-900 border-2 border-[#C88A3B] rounded-xl font-extrabold focus:outline-none focus:ring-2 focus:ring-[#C88A3B]/40"
+            />
+          </div>
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Satuan</label>
+            <input
+              list="edit-in-unit-list"
+              value={newUnit}
+              onChange={(e) => setNewUnit(e.target.value)}
+              className="w-full px-3 py-2 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-semibold"
+            />
+            <datalist id="edit-in-unit-list">
+              {UNIT_OPTIONS.map((u) => (
+                <option key={u} value={u} />
+              ))}
+            </datalist>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Batch / No. DO</label>
+            <input
+              type="text"
+              value={newBatchCode}
+              onChange={(e) => setNewBatchCode(e.target.value)}
+              className="w-full px-3 py-2 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-mono"
+            />
+          </div>
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Tanggal Expired</label>
+            <input
+              type="date"
+              value={newExpiryDate}
+              onChange={(e) => setNewExpiryDate(e.target.value)}
+              className="w-full px-3 py-2 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-semibold"
+            />
+          </div>
+        </div>
+
+        <div>
+          <label className="block font-bold text-slate-700 mb-1">Catatan / Alasan Edit</label>
+          <input
+            type="text"
+            value={editReason}
+            onChange={(e) => setEditReason(e.target.value)}
+            className="w-full px-3 py-2 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-semibold"
+          />
+        </div>
+
+        {errorMsg && (
+          <p className="text-rose-600 font-semibold bg-rose-50 border border-rose-200 px-3 py-2 rounded-xl">
+            {errorMsg}
+          </p>
+        )}
+
+        <div className="flex justify-end gap-2 pt-2">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="px-4 py-2 rounded-xl border border-slate-200 font-semibold text-slate-600"
+          >
+            Batal
+          </button>
+          <button
+            type="submit"
+            disabled={loading}
+            className="px-4 py-2 rounded-xl bg-[#1C1512] hover:bg-[#2F231E] disabled:opacity-50 text-[#FAF5ED] font-extrabold"
+          >
+            {loading ? 'Menyimpan...' : 'Simpan Jumlah Baru'}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
 function ExcelPreviewModal({ payload, onClose, onDownload }) {
   const { headerTitle, rightGroupTitle, rightColumns, dateList, rows } = payload;
 
@@ -6107,14 +6536,14 @@ function ImageCropModal({ imageSrc, onCancel, onConfirmCrop }) {
     const sw = (cropBox.width / 100) * natW;
     const sh = (cropBox.height / 100) * natH;
 
-    const maxDim = 1280;
+    const maxDim = 960;
     const scale = Math.min(1, maxDim / Math.max(sw, sh));
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round(sw * scale));
     canvas.height = Math.max(1, Math.round(sh * scale));
     const ctx = canvas.getContext('2d');
     ctx.drawImage(img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
-    onConfirmCrop(canvas.toDataURL('image/jpeg', 0.85));
+    onConfirmCrop(canvas.toDataURL('image/jpeg', 0.78));
   };
 
   return (
@@ -6349,16 +6778,16 @@ function ApiKeyInlineButton({ onSaved }) {
             </div>
 
             <p className="text-slate-600 leading-relaxed">
-              Masukkan API Key <strong>OpenRouter</strong> (<code>sk-or-v1-...</code>) Anda sekali saja. Key otomatis tersimpan di browser perangkat ini sehingga tidak perlu diisi ulang saat membuka web kembali.
+              Masukkan API Key <strong>Google Gemini / Vertex AI</strong> (<code>AIzaSy...</code> atau <code>AQ....</code>) maupun <strong>OpenRouter</strong> (<code>sk-or-v1-...</code>) Anda sekali saja. Key otomatis tersimpan di browser perangkat ini sehingga tidak perlu diisi ulang saat membuka web kembali.
             </p>
 
             <div>
-              <label className="block font-bold text-slate-700 mb-1">API Key OpenRouter:</label>
+              <label className="block font-bold text-slate-700 mb-1">API Key Gemini / Vertex AI / OpenRouter:</label>
               <input
                 type="password"
                 value={inputKey}
                 onChange={(e) => setInputKey(e.target.value)}
-                placeholder="sk-or-v1-..."
+                placeholder="AIzaSy... / AQ.... / sk-or-v1-..."
                 className="w-full px-3.5 py-2.5 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-mono"
               />
             </div>
@@ -6886,4 +7315,4 @@ function downloadUsageChartImage({ usageRanking, periodLabel, cutoffIso, todayIs
       triggerBlobDownload(blob, `Grafik_Pemakaian_APK_Salatiga_${todayIso}.png`);
     }
   }, 'image/png');
-            }
+    }
