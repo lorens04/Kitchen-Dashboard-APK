@@ -37,7 +37,7 @@ import {
 } from 'lucide-react';
 
 // ============================================================================
-// 1. KONFIGURASI SUPABASE & API KEY GEMINI / OPENROUTER (TERSIMPAN DI BROWSER)
+// 1. KONFIGURASI SUPABASE & API KEY SCAN FOTO (CLOUD SHARED + LOCAL CACHE)
 // ============================================================================
 
 const HARDCODED_SUPABASE_URL = 'https://nvispglwegtipoudgsck.supabase.co';
@@ -45,12 +45,7 @@ const HARDCODED_SUPABASE_ANON_KEY = 'sb_publishable_yRbMPRJ9dpqfdJw1TLRrtQ_vGvhm
 
 const AI_SCAN_KEY_STORAGE = 'apk_kitchen_ai_scan_key';
 
-let runtimeSharedApiKey = '';
-
 const getSavedApiKey = () => {
-  if (runtimeSharedApiKey && runtimeSharedApiKey.trim()) {
-    return runtimeSharedApiKey.trim();
-  }
   try {
     return (window.localStorage.getItem(AI_SCAN_KEY_STORAGE) || '').trim();
   } catch (_) {
@@ -59,59 +54,164 @@ const getSavedApiKey = () => {
 };
 
 const setSavedApiKey = (key) => {
-  const cleaned = (key || '').trim();
-  runtimeSharedApiKey = cleaned;
   try {
-    if (cleaned) {
-      window.localStorage.setItem(AI_SCAN_KEY_STORAGE, cleaned);
+    if (key && key.trim()) {
+      window.localStorage.setItem(AI_SCAN_KEY_STORAGE, key.trim());
     } else {
       window.localStorage.removeItem(AI_SCAN_KEY_STORAGE);
     }
   } catch (_) {}
 };
 
+function extractJsonArrayFromText(rawText) {
+  if (!rawText) return null;
+  const cleaned = String(rawText)
+    .replace(/```json\s*/gi, '')
+    .replace(/```\s*/g, '')
+    .trim();
+
+  try {
+    const parsed = JSON.parse(cleaned);
+    if (Array.isArray(parsed)) return { items: parsed };
+    if (parsed && typeof parsed === 'object') return parsed;
+  } catch (_) {}
+
+  const objMatch = cleaned.match(/\{[\s\S]*\}/);
+  if (objMatch) {
+    try {
+      return JSON.parse(objMatch[0]);
+    } catch (_) {}
+  }
+
+  const arrMatch = cleaned.match(/\[[\s\S]*\]/);
+  if (arrMatch) {
+    try {
+      return { items: JSON.parse(arrMatch[0]) };
+    } catch (_) {}
+  }
+
+  // Recovery jika JSON terpotong di tengah (ambil seluruh objek {...} yang sudah lengkap)
+  const itemMatches = cleaned.match(/\{[^{}]*"(?:kode|nama|name|qty|satuan)"[^{}]*\}/gi);
+  if (itemMatches && itemMatches.length > 0) {
+    const recovered = [];
+    for (const chunk of itemMatches) {
+      try {
+        recovered.push(JSON.parse(chunk));
+      } catch (_) {}
+    }
+    if (recovered.length > 0) {
+      return { items: recovered };
+    }
+  }
+
+  return null;
+}
+
+async function fetchWithTimeout(url, options, timeoutMs = 55000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } catch (err) {
+    if (err && err.name === 'AbortError') {
+      throw new Error('Waktu pembacaan foto habis (timeout). Pastikan koneksi internet stabil lalu coba lagi.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function scanImageWithGemini(dataUrl, promptText) {
   const apiKey = getSavedApiKey();
   if (!apiKey) {
     throw new Error(
-      'API Key belum diatur oleh Admin / Head Kitchen. Silakan hubungi Admin atau Head Kitchen untuk mengisi API Key Scan sekali saja.'
+      'API Key belum diisi oleh Admin / Head Kitchen. Minta Admin atau Head Kitchen mengisi API Key Scan di pojok kanan atas.'
     );
   }
 
-  // 1. Jalur Google Gemini / Vertex AI Express API Key (AIza... atau AQ....)
-  if (apiKey.startsWith('AIza') || apiKey.startsWith('AQ.')) {
-    const base64Data = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
-    const mimeMatch = dataUrl.match(/^data:(image\/[a-zA-Z+]+);base64,/);
-    const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+  const base64Data = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+  const mimeMatch = dataUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,/);
+  const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
 
-    const isVertexKey = apiKey.startsWith('AQ.');
-    const geminiModels = ['gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-3.5-flash-lite'];
-    let lastGeminiErr = 'Gagal memanggil Google Gemini Vision API.';
+  // 1. Jalur Google Gemini API langsung (AIzaSy...)
+  if (apiKey.startsWith('AIza')) {
+    const geminiModels = ['gemini-2.5-flash', 'gemini-3.8-flash', 'gemini-3.5-flash-lite'];
+    let lastGeminiErr = 'Gagal memproses foto dengan Google Gemini API.';
 
     for (const model of geminiModels) {
-      const controller = new AbortController();
-      // Surat jalan 2 kolom (80+ baris) membutuhkan ±20-35 detik untuk diekstrak lengkap
-      const timeoutId = setTimeout(() => controller.abort(), 55000);
-
-      const endpointUrl = isVertexKey
-        ? `https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:generateContent?key=${encodeURIComponent(
-            apiKey
-          )}`
-        : `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
-            apiKey
-          )}`;
-
-      try {
-        const res = await fetch(endpointUrl, {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
+        apiKey
+      )}`;
+      const response = await fetchWithTimeout(
+        url,
+        {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
+          body: JSON.stringify({
+            contents: [
+              {
+                parts: [
+                  { text: `${promptText}\n\nWAJIB balas HANYA dengan JSON valid tanpa markdown.` },
+                  {
+                    inline_data: {
+                      mime_type: mimeType,
+                      data: base64Data,
+                    },
+                  },
+                ],
+              },
+            ],
+            generationConfig: {
+              temperature: 0.1,
+              maxOutputTokens: 8192,
+              responseMimeType: 'application/json',
+            },
+          }),
+        },
+        55000
+      );
+
+      const data = await response.json().catch(() => ({}));
+      if (response.ok) {
+        const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+        const parsed = extractJsonArrayFromText(rawText);
+        if (parsed) return parsed;
+        lastGeminiErr = `Respons dari ${model} tidak berbentuk JSON valid.`;
+        continue;
+      }
+
+      lastGeminiErr = data?.error?.message || `Gemini HTTP ${response.status} (${model})`;
+      if (response.status === 400 || response.status === 401 || response.status === 403) {
+        if (!lastGeminiErr.toLowerCase().includes('no longer available')) {
+          break;
+        }
+      }
+    }
+
+    throw new Error(lastGeminiErr);
+  }
+
+  // 2. Jalur Google Cloud / Vertex AI Express API Key (AQ....)
+  if (apiKey.startsWith('AQ.')) {
+    const vertexModels = ['gemini-2.5-flash', 'gemini-3.8-flash', 'gemini-3.5-flash-lite'];
+    let lastVertexErr = 'Gagal memproses foto dengan Vertex AI API.';
+
+    for (const model of vertexModels) {
+      const url = `https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:generateContent?key=${encodeURIComponent(
+        apiKey
+      )}`;
+      const response = await fetchWithTimeout(
+        url,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             contents: [
               {
                 role: 'user',
                 parts: [
-                  { text: promptText },
+                  { text: `${promptText}\n\nWAJIB balas HANYA dengan JSON valid tanpa markdown.` },
                   {
                     inlineData: {
                       mimeType,
@@ -127,68 +227,36 @@ async function scanImageWithGemini(dataUrl, promptText) {
               responseMimeType: 'application/json',
             },
           }),
-        });
+        },
+        55000
+      );
 
-        clearTimeout(timeoutId);
-        const data = await res.json().catch(() => ({}));
+      const data = await response.json().catch(() => ({}));
+      if (response.ok) {
+        const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+        const parsed = extractJsonArrayFromText(rawText);
+        if (parsed) return parsed;
+        lastVertexErr = `Respons dari ${model} tidak berbentuk JSON valid.`;
+        continue;
+      }
 
-        if (res.ok) {
-          const parts = data?.candidates?.[0]?.content?.parts || [];
-          const rawText = parts.map((p) => p?.text || '').join('\n').trim();
-          const cleanedText = rawText.replace(/```json|```/gi, '').trim();
-
-          try {
-            const parsedJson = JSON.parse(cleanedText);
-            if (Array.isArray(parsedJson)) {
-              return { items: parsedJson };
-            }
-            return parsedJson;
-          } catch (_) {
-            // Pemulihan otomatis jika JSON terpotong di baris terakhir karena tabel sangat panjang
-            const objectMatches = cleanedText.match(/\{[^{}]*"kode"[^{}]*\}/g) || [];
-            if (objectMatches.length > 0) {
-              const recovered = objectMatches
-                .map((m) => {
-                  try {
-                    return JSON.parse(m);
-                  } catch {
-                    return null;
-                  }
-                })
-                .filter(Boolean);
-              if (recovered.length > 0) {
-                return { items: recovered };
-              }
-            }
-            throw new Error(
-              `Respons AI tidak berbentuk JSON valid (${cleanedText.slice(0, 120)}...)`
-            );
-          }
-        }
-
-        lastGeminiErr = data?.error?.message || `Gemini HTTP ${res.status} (${model})`;
-        if (res.status === 400 || res.status === 403) break;
-      } catch (err) {
-        clearTimeout(timeoutId);
-        lastGeminiErr =
-          err?.name === 'AbortError'
-            ? `Waktu tunggu habis (55 detik) pada ${model}, mencoba model cadangan...`
-            : err?.message || lastGeminiErr;
+      lastVertexErr = data?.error?.message || `Vertex AI HTTP ${response.status} (${model})`;
+      if (response.status === 401 || response.status === 403) {
+        break;
       }
     }
 
-    throw new Error(lastGeminiErr);
+    throw new Error(lastVertexErr);
   }
 
-  // 2. Jalur Cadangan: OpenRouter (sk-or-...) atau OpenAI (sk-...)
+  // 3. Jalur OpenRouter (sk-or-...) & OpenAI (sk-...)
   const isOpenRouter = apiKey.startsWith('sk-or-');
   const modelsToTry = isOpenRouter
     ? [
         'google/gemma-3-12b-it:free',
-        'qwen/qwen2.5-vl-72b-instruct:free',
         'google/gemma-3-27b-it:free',
         'meta-llama/llama-3.2-11b-vision-instruct:free',
-        'openrouter/free',
+        'qwen/qwen2.5-vl-72b-instruct:free',
       ]
     : ['gpt-4o-mini'];
 
@@ -199,61 +267,58 @@ async function scanImageWithGemini(dataUrl, promptText) {
   let lastErrorMsg = 'Gagal memproses foto. Periksa kembali API Key Anda.';
 
   for (const model of modelsToTry) {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 12000);
+    const headers = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    };
+
+    if (isOpenRouter) {
+      headers['HTTP-Referer'] = window.location.origin || 'https://kitchendashboardapk-niine.vercel.app';
+      headers['X-Title'] = 'Kitchen Stock APK Salatiga';
+    }
+
+    const bodyPayload = {
+      model,
+      temperature: 0.1,
+      messages: [
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'text',
+              text: `${promptText}\n\nWAJIB balas HANYA dengan objek JSON valid tanpa teks tambahan atau markdown.`,
+            },
+            {
+              type: 'image_url',
+              image_url: {
+                url: dataUrl,
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    if (!isOpenRouter) {
+      bodyPayload.response_format = { type: 'json_object' };
+    }
 
     try {
-      const headers = {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      };
-
-      if (isOpenRouter) {
-        headers['HTTP-Referer'] = window.location.origin || 'https://kitchendashboardapk-niine.vercel.app';
-        headers['X-Title'] = 'Kitchen Stock APK Salatiga';
-      }
-
-      const bodyPayload = {
-        model,
-        temperature: 0.1,
-        max_tokens: 1200,
-        messages: [
-          {
-            role: 'user',
-            content: [
-              {
-                type: 'text',
-                text: `${promptText}\n\nWAJIB balas HANYA dengan objek JSON valid tanpa teks tambahan atau markdown.`,
-              },
-              {
-                type: 'image_url',
-                image_url: {
-                  url: dataUrl,
-                },
-              },
-            ],
-          },
-        ],
-      };
-
-      if (!isOpenRouter) {
-        bodyPayload.response_format = { type: 'json_object' };
-      }
-
-      const response = await fetch(endpoint, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(bodyPayload),
-        signal: controller.signal,
-      });
-
-      clearTimeout(timeoutId);
+      const response = await fetchWithTimeout(
+        endpoint,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(bodyPayload),
+        },
+        30000
+      );
 
       const data = await response.json().catch(() => ({}));
       if (response.ok) {
         const rawText = data?.choices?.[0]?.message?.content || '{}';
-        const jsonMatch = rawText.match(/\{[\s\S]*\}/);
-        return JSON.parse(jsonMatch ? jsonMatch[0] : rawText.replace(/```json|```/g, '').trim());
+        const parsed = extractJsonArrayFromText(rawText);
+        if (parsed) return parsed;
       }
 
       lastErrorMsg = data?.error?.message || `HTTP ${response.status} (${model})`;
@@ -261,11 +326,7 @@ async function scanImageWithGemini(dataUrl, promptText) {
         break;
       }
     } catch (err) {
-      clearTimeout(timeoutId);
-      lastErrorMsg =
-        err?.name === 'AbortError'
-          ? `Timeout pada model ${model}, beralih ke model cadangan...`
-          : err?.message || lastErrorMsg;
+      lastErrorMsg = err.message || lastErrorMsg;
     }
   }
 
@@ -297,7 +358,6 @@ const IS_SUPABASE_CONFIGURED =
   SUPABASE_ANON_KEY.length > 20 &&
   !SUPABASE_ANON_KEY.includes('GANTI-DENGAN-ANON-PUBLIC-KEY-ANDA');
 
-// Lightweight zero-dependency Supabase Auth + PostgREST + RPC client
 function createSupabaseRestClient(baseUrl, anonKey, options = {}) {
   const cleanUrl = String(baseUrl || '').replace(/\/+$/, '');
   const persist = options?.auth?.persistSession !== false;
@@ -946,7 +1006,7 @@ export default function App() {
   const [soHistory, setSoHistory] = useState([]);
   const [weeklyEvaluations, setWeeklyEvaluations] = useState([]);
   const [staffProfiles, setStaffProfiles] = useState([]);
-  const [sharedApiKey, setSharedApiKey] = useState(() => getSavedApiKey());
+  const [cloudApiKeySynced, setCloudApiKeySynced] = useState(() => Boolean(getSavedApiKey()));
 
   const [dataLoading, setDataLoading] = useState(false);
   const [dataError, setDataError] = useState('');
@@ -956,7 +1016,7 @@ export default function App() {
     setNotice({ title, message });
     setTimeout(() => {
       setNotice((prev) => (prev?.title === title ? null : prev));
-    }, 4500);
+    }, 5500);
   }, []);
 
   useEffect(() => {
@@ -994,12 +1054,70 @@ export default function App() {
     };
   }, [supabase]);
 
+  const syncSharedApiKeyFromCloud = useCallback(async () => {
+    if (!supabase || isLocalDemoSession) return;
+    try {
+      const { data, error } = await supabase
+        .from('app_settings')
+        .select('value')
+        .eq('key', 'scan_api_key')
+        .maybeSingle();
+
+      if (!error && data?.value && String(data.value).trim()) {
+        const cloudKey = String(data.value).trim();
+        setSavedApiKey(cloudKey);
+        setCloudApiKeySynced(true);
+      }
+    } catch (_) {
+      // fallback jika tabel app_settings belum dibuat
+    }
+  }, [supabase, isLocalDemoSession]);
+
+  const handleSaveSharedApiKey = async (newKey) => {
+    const cleaned = String(newKey || '').trim();
+    setSavedApiKey(cleaned);
+    setCloudApiKeySynced(Boolean(cleaned));
+
+    if (!supabase || isLocalDemoSession) {
+      showNotice(
+        'API Key Tersimpan di Perangkat Ini',
+        'API Key disimpan di browser lokal.'
+      );
+      return;
+    }
+
+    const { error } = await supabase.from('app_settings').upsert(
+      {
+        key: 'scan_api_key',
+        value: cleaned,
+        updated_by: authUser?.id || null,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'key' }
+    );
+
+    if (error) {
+      showNotice(
+        'Tersimpan di Perangkat Ini (Cloud Perlu Setup)',
+        `Key aktif di perangkat ini. Untuk sinkron ke semua HP/laptop staf, jalankan SQL tabel app_settings di Supabase (${error.message}).`
+      );
+      return;
+    }
+
+    showNotice(
+      'API Key Tersimpan ke Semua Perangkat',
+      'API Key berhasil disinkronkan ke cloud Supabase dan otomatis aktif di seluruh HP/laptop staf dapur.'
+    );
+  };
+
   const refreshAllData = useCallback(async () => {
     if (!supabase || !authUser || isLocalDemoSession) return;
     setDataLoading(true);
     setDataError('');
 
     try {
+      await syncSharedApiKeyFromCloud();
+
       const { data: profileData, error: profileErr } = await supabase
         .from('profiles')
         .select('*')
@@ -1058,35 +1176,6 @@ export default function App() {
       }
 
       if (Array.isArray(allProfilesData)) {
-        // Sinkronkan API Key bersama dari Supabase (app_settings atau kolom/cadangan profil Admin)
-        let dbSharedKey = '';
-        try {
-          const { data: settingRow, error: settingErr } = await supabase
-            .from('app_settings')
-            .select('value')
-            .eq('key', 'gemini_scan_api_key')
-            .maybeSingle();
-          if (!settingErr && settingRow?.value) {
-            dbSharedKey = String(settingRow.value).trim();
-          }
-        } catch (_) {}
-
-        if (!dbSharedKey) {
-          const adminWithKey = allProfilesData.find(
-            (p) => p.gemini_api_key && String(p.gemini_api_key).trim()
-          );
-          if (adminWithKey) {
-            dbSharedKey = String(adminWithKey.gemini_api_key).trim();
-          }
-        }
-
-        if (dbSharedKey) {
-          setSavedApiKey(dbSharedKey);
-          setSharedApiKey(dbSharedKey);
-        } else if (getSavedApiKey()) {
-          setSharedApiKey(getSavedApiKey());
-        }
-
         setStaffProfiles(
           allProfilesData.map((p) => ({
             id: p.id,
@@ -1274,7 +1363,7 @@ export default function App() {
     } finally {
       setDataLoading(false);
     }
-  }, [supabase, authUser, isLocalDemoSession]);
+  }, [supabase, authUser, isLocalDemoSession, syncSharedApiKeyFromCloud]);
 
   useEffect(() => {
     if (authUser && !isLocalDemoSession) {
@@ -1351,66 +1440,8 @@ export default function App() {
     currentUserProfile.role === 'Admin' ||
     currentUserProfile.role === 'Head Kitchen';
 
-  const canManageApiKey =
+  const canEditDirectStock =
     currentUserProfile.role === 'Admin' || currentUserProfile.role === 'Head Kitchen';
-
-  const handleSaveSharedApiKey = async (newKey) => {
-    if (!canManageApiKey) {
-      showNotice('Akses Ditolak', 'Hanya Admin dan Head Kitchen yang dapat mengubah API Key.');
-      return;
-    }
-
-    const cleaned = (newKey || '').trim();
-    setSavedApiKey(cleaned);
-    setSharedApiKey(cleaned);
-
-    if (!supabase || isLocalDemoSession) {
-      showNotice(
-        'API Key Tersimpan (Lokal)',
-        'API Key disimpan di perangkat ini (Mode Simulasi Lokal).'
-      );
-      return;
-    }
-
-    let syncedToCloud = false;
-
-    // 1. Coba simpan ke tabel app_settings (lintas semua perangkat & akun)
-    const { error: settingsErr } = await supabase.from('app_settings').upsert(
-      {
-        key: 'gemini_scan_api_key',
-        value: cleaned,
-        updated_by: authUser?.id || null,
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: 'key' }
-    );
-
-    if (!settingsErr) {
-      syncedToCloud = true;
-    } else {
-      // 2. Cadangan: coba simpan ke kolom gemini_api_key di profil Admin/Head Kitchen jika tersedia
-      const { error: profKeyErr } = await supabase
-        .from('profiles')
-        .update({ gemini_api_key: cleaned })
-        .eq('id', currentUserProfile.id);
-
-      if (!profKeyErr) {
-        syncedToCloud = true;
-      }
-    }
-
-    if (syncedToCloud) {
-      showNotice(
-        'API Key Tersimpan di Cloud (Semua Perangkat)',
-        'API Key otomatis aktif di seluruh HP, tablet, dan laptop dapur tanpa perlu diisi ulang.'
-      );
-    } else {
-      showNotice(
-        'Tersimpan di Perangkat Ini (Jalankan SQL app_settings untuk Lintas Perangkat)',
-        'Agar otomatis sinkron ke perangkat lain, jalankan perintah CREATE TABLE app_settings di SQL Editor Supabase.'
-      );
-    }
-  };
 
   const allowedMenus = currentUserProfile.allowedMenus || [
     'dashboard',
@@ -1698,41 +1729,27 @@ export default function App() {
     }
     await refreshAllData();
     showNotice(
-      '58 Katalog APK Salatiga Terisi',
+      'Katalog APK Salatiga Terisi',
       'Seluruh daftar stok dasar dapur berhasil ditambahkan ke database.'
     );
   };
 
   const handleUpdateItem = async (updated) => {
-    const canEditStockDirect =
-      currentUserProfile?.role === 'Admin' || currentUserProfile?.role === 'Head Kitchen';
-    const oldItem = items.find((i) => i.id === updated.id);
-    const parsedNewStock =
-      updated.stock !== undefined && updated.stock !== ''
-        ? Number(updated.stock)
-        : Number(oldItem?.stock || 0);
-    const stockChanged =
-      canEditStockDirect &&
-      oldItem &&
-      !Number.isNaN(parsedNewStock) &&
-      parsedNewStock !== Number(oldItem.stock);
+    const previousItem = items.find((it) => it.id === updated.id);
+    const prevStock = Number(previousItem?.stock ?? 0);
+    const nextStock = Number(updated.stock ?? prevStock);
+    const stockChanged = canEditDirectStock && !Number.isNaN(nextStock) && nextStock !== prevStock;
 
     if (!supabase || isLocalDemoSession) {
       setItems((prev) =>
         prev.map((it) =>
-          it.id === updated.id
-            ? {
-                ...it,
-                ...updated,
-                stock: stockChanged ? Math.max(0, parsedNewStock) : it.stock,
-              }
-            : it
+          it.id === updated.id ? { ...updated, stock: stockChanged ? nextStock : prevStock } : it
         )
       );
       showNotice(
         'Barang Diperbarui',
         stockChanged
-          ? `Data "${updated.name}" diperbarui & stok sistem disesuaikan menjadi ${parsedNewStock} ${updated.unit}.`
+          ? `Data "${updated.name}" dan stok sistem (${prevStock} → ${nextStock}) berhasil diperbarui.`
           : `Data "${updated.name}" diperbarui.`
       );
       return;
@@ -1755,19 +1772,16 @@ export default function App() {
     }
 
     if (stockChanged) {
-      const { error: adjError } = await supabase.rpc('record_stock_adjustment', {
+      const { error: adjErr } = await supabase.rpc('record_stock_adjustment', {
         p_item_id: updated.id,
-        p_new_physical_stock: Math.max(0, parsedNewStock),
-        p_unit: updated.unit || oldItem.unit || 'pcs',
+        p_new_physical_stock: nextStock,
+        p_unit: updated.unit,
         p_transaction_date: getTodayIso(),
-        p_reason: `Edit stok langsung di Daftar Stok (${oldItem.stock} → ${parsedNewStock}) oleh ${currentUserProfile.name} (${currentUserProfile.role})`,
+        p_reason: `Edit Stok Sistem (${prevStock} → ${nextStock}) oleh ${currentUserProfile.name} (${currentUserProfile.role})`,
       });
 
-      if (adjError) {
-        showNotice(
-          'Detail Tersimpan, Stok Gagal Diubah',
-          `Detail barang diperbarui, namun penyesuaian stok gagal: ${adjError.message}`
-        );
+      if (adjErr) {
+        showNotice('Gagal Memperbarui Stok Sistem', adjErr.message);
         await refreshAllData();
         return;
       }
@@ -1777,77 +1791,8 @@ export default function App() {
     showNotice(
       'Barang Diperbarui',
       stockChanged
-        ? `Data "${updated.name}" diperbarui dan Stok Sistem disesuaikan menjadi ${parsedNewStock} ${updated.unit}.`
+        ? `Data "${updated.name}" dan Stok Sistem (${prevStock} → ${nextStock} ${updated.unit}) telah diperbarui di database.`
         : `Data "${updated.name}" telah diperbarui di database.`
-    );
-  };
-
-  const handleEditStockInTransaction = async (
-    trx,
-    { newQty, newUnit, newBatchCode, newExpiryDate, editReason }
-  ) => {
-    const parsedQty = Number(newQty);
-    if (Number.isNaN(parsedQty) || parsedQty <= 0) {
-      throw new Error('Jumlah barang masuk yang baru harus lebih dari 0.');
-    }
-
-    if (!supabase || isLocalDemoSession) {
-      const diff = parsedQty - Number(trx.qty || 0);
-      setItems((prev) =>
-        prev.map((it) =>
-          it.id === trx.itemId ? { ...it, stock: Math.max(0, Number(it.stock) + diff) } : it
-        )
-      );
-      setTransactions((prev) =>
-        prev.map((t) =>
-          t.id === trx.id
-            ? {
-                ...t,
-                qty: parsedQty,
-                signedQty: parsedQty,
-                unit: newUnit || t.unit,
-                batchCode: newBatchCode ?? t.batchCode,
-                expiryDate: newExpiryDate || t.expiryDate,
-              }
-            : t
-        )
-      );
-      showNotice(
-        'Barang Masuk Diperbarui',
-        `Jumlah "${trx.itemName}" diubah dari ${trx.qty} menjadi ${parsedQty} ${newUnit || trx.unit}.`
-      );
-      return;
-    }
-
-    const { error: revErr } = await supabase.rpc('reverse_stock_transaction', {
-      p_transaction_id: trx.id,
-      p_reason:
-        editReason ||
-        `Edit jumlah barang masuk (${trx.qty} → ${parsedQty} ${newUnit || trx.unit}) oleh ${currentUserProfile.name}`,
-    });
-
-    if (revErr) {
-      throw new Error(`Gagal membatalkan entri lama: ${revErr.message}`);
-    }
-
-    const { error: inErr } = await supabase.rpc('record_stock_in', {
-      p_item_id: trx.itemId,
-      p_quantity: parsedQty,
-      p_unit: newUnit || trx.unit,
-      p_batch_code: newBatchCode || trx.batchCode || 'DO-KOREKSI',
-      p_expiry_date: newExpiryDate || trx.expiryDate || null,
-      p_transaction_date: trx.date || getTodayIso(),
-      p_notes: `Koreksi Barang Masuk (${trx.qty} → ${parsedQty}): ${editReason || 'Penyesuaian jumlah'}`,
-    });
-
-    if (inErr) {
-      throw new Error(`Gagal menyimpan jumlah baru: ${inErr.message}`);
-    }
-
-    await refreshAllData();
-    showNotice(
-      'Jumlah Barang Masuk Diperbarui',
-      `"${trx.itemName}" disesuaikan dari ${trx.qty} menjadi ${parsedQty} ${newUnit || trx.unit}.`
     );
   };
 
@@ -1901,6 +1846,29 @@ export default function App() {
           return found ? { ...it, stock: Number(it.stock) + Number(found.qty) } : it;
         })
       );
+      setTransactions((prev) => [
+        ...entries.map((ent, idx) => {
+          const itemRef = items.find((i) => i.id === ent.itemId);
+          return {
+            id: `local-in-${Date.now()}-${idx}`,
+            date,
+            type: 'MASUK',
+            rawType: 'IN',
+            shift: null,
+            itemId: ent.itemId,
+            itemName: itemRef?.name || 'Barang',
+            unit: ent.unit,
+            qty: Number(ent.qty),
+            signedQty: Number(ent.qty),
+            batchCode: ent.batchCode || 'DO-MASUK',
+            expiryDate: ent.expiryDate || null,
+            staff: `${currentUserProfile.name} (${currentUserProfile.role})`,
+            note: note || 'Penerimaan Barang Masuk',
+            isReversed: false,
+          };
+        }),
+        ...prev,
+      ]);
       showNotice('Barang Masuk', `${entries.length} barang masuk tercatat.`);
       return;
     }
@@ -1961,7 +1929,20 @@ export default function App() {
   };
 
   const handleReverseTransaction = async (trx, reversalReason) => {
-    if (!supabase || isLocalDemoSession) return;
+    if (!supabase || isLocalDemoSession) {
+      setTransactions((prev) =>
+        prev.map((t) => (t.id === trx.id ? { ...t, isReversed: true } : t))
+      );
+      setItems((prev) =>
+        prev.map((it) =>
+          it.id === trx.itemId
+            ? { ...it, stock: Math.max(0, Number(it.stock) - Number(trx.signedQty)) }
+            : it
+        )
+      );
+      showNotice('Transaksi Dibatalkan', `Transaksi "${trx.itemName}" telah dibatalkan.`);
+      return;
+    }
     const { error } = await supabase.rpc('reverse_stock_transaction', {
       p_transaction_id: trx.id,
       p_reason: reversalReason || `Koreksi / Reversal oleh ${currentUserProfile.name}`,
@@ -1976,6 +1957,79 @@ export default function App() {
     showNotice(
       'Transaksi Dibatalkan (Reversal)',
       `Transaksi pembalik untuk "${trx.itemName}" telah dicatat tanpa menghapus jejak audit.`
+    );
+  };
+
+  const handleEditStockInTransaction = async (
+    trx,
+    { newQty, newUnit, newBatchCode, newExpiryDate, editReason }
+  ) => {
+    const parsedQty = Number(newQty);
+    if (Number.isNaN(parsedQty) || parsedQty <= 0) {
+      throw new Error('Jumlah barang masuk yang baru harus lebih dari 0.');
+    }
+
+    if (!supabase || isLocalDemoSession) {
+      const diff = parsedQty - Number(trx.qty || 0);
+      setItems((prev) =>
+        prev.map((it) =>
+          it.id === trx.itemId
+            ? { ...it, stock: Math.max(0, Number(it.stock) + diff) }
+            : it
+        )
+      );
+      setTransactions((prev) =>
+        prev.map((t) =>
+          t.id === trx.id
+            ? {
+                ...t,
+                qty: parsedQty,
+                signedQty: parsedQty,
+                unit: newUnit || t.unit,
+                batchCode: newBatchCode ?? t.batchCode,
+                expiryDate: newExpiryDate || t.expiryDate,
+              }
+            : t
+        )
+      );
+      showNotice(
+        'Barang Masuk Diperbarui',
+        `Jumlah "${trx.itemName}" diubah dari ${trx.qty} menjadi ${parsedQty} ${newUnit || trx.unit}.`
+      );
+      return;
+    }
+
+    const { error: revErr } = await supabase.rpc('reverse_stock_transaction', {
+      p_transaction_id: trx.id,
+      p_reason:
+        editReason ||
+        `Edit jumlah barang masuk (${trx.qty} → ${parsedQty} ${newUnit || trx.unit}) oleh ${currentUserProfile.name}`,
+    });
+
+    if (revErr) {
+      throw new Error(`Gagal membatalkan entri lama: ${revErr.message}`);
+    }
+
+    const { error: inErr } = await supabase.rpc('record_stock_in', {
+      p_item_id: trx.itemId,
+      p_quantity: parsedQty,
+      p_unit: newUnit || trx.unit,
+      p_batch_code: newBatchCode || trx.batchCode || 'DO-KOREKSI',
+      p_expiry_date: newExpiryDate || trx.expiryDate || null,
+      p_transaction_date: trx.date || getTodayIso(),
+      p_notes: `Koreksi Barang Masuk (${trx.qty} → ${parsedQty}): ${
+        editReason || 'Penyesuaian jumlah'
+      }`,
+    });
+
+    if (inErr) {
+      throw new Error(`Gagal menyimpan jumlah baru: ${inErr.message}`);
+    }
+
+    await refreshAllData();
+    showNotice(
+      'Jumlah Barang Masuk Diperbarui',
+      `"${trx.itemName}" disesuaikan dari ${trx.qty} menjadi ${parsedQty} ${newUnit || trx.unit}.`
     );
   };
 
@@ -2170,10 +2224,10 @@ export default function App() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
-            {canManageApiKey && (
+            {canEditDirectStock && (
               <ApiKeyInlineButton
-                currentApiKey={sharedApiKey}
-                onSaveKey={handleSaveSharedApiKey}
+                isSynced={cloudApiKeySynced}
+                onSaveCloudKey={handleSaveSharedApiKey}
               />
             )}
 
@@ -2257,7 +2311,7 @@ export default function App() {
             items={items}
             batches={batches}
             transactions={transactions}
-            currentUser={currentUserProfile}
+            canEditDirectStock={canEditDirectStock}
             onAddItem={handleAddItem}
             onBulkAddItems={handleBulkAddItems}
             onSeedApkCatalog={handleSeedApkCatalog}
@@ -2276,8 +2330,8 @@ export default function App() {
             currentUser={currentUserProfile}
             canApproveAudit={canApproveAudit}
             onConfirmStockIn={handleConfirmStockIn}
-            onEditStockInTransaction={handleEditStockInTransaction}
             onReverseTransaction={handleReverseTransaction}
+            onEditStockInTransaction={handleEditStockInTransaction}
             showNotice={showNotice}
           />
         )}
@@ -3578,14 +3632,14 @@ function GrafikPemakaianPage({ items, transactions, showNotice }) {
 }
 
 // ============================================================================
-// 7. HALAMAN DAFTAR STOK (ADMIN & HEAD KITCHEN BISA UBAH STOK SISTEM SAAT EDIT)
+// 7. HALAMAN DAFTAR STOK
 // ============================================================================
 
 function DaftarStokPage({
   items,
   batches,
   transactions,
-  currentUser,
+  canEditDirectStock = false,
   onAddItem,
   onBulkAddItems,
   onSeedApkCatalog,
@@ -3594,9 +3648,6 @@ function DaftarStokPage({
   onBulkDeleteItems,
   showNotice,
 }) {
-  const canEditStockDirect =
-    currentUser?.role === 'Admin' || currentUser?.role === 'Head Kitchen';
-
   const [search, setSearch] = useState('');
   const [catFilter, setCatFilter] = useState('Semua');
   const [selectedIds, setSelectedIds] = useState([]);
@@ -3640,11 +3691,8 @@ function DaftarStokPage({
   const handleSelectCatalogPhoto = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      setCropRawImage(reader.result);
-    };
-    reader.readAsDataURL(file);
+    const objectUrl = URL.createObjectURL(file);
+    setCropRawImage(objectUrl);
     e.target.value = '';
   };
 
@@ -3863,9 +3911,9 @@ Aturan kategori:
                           onClick={() => setEditingItem(it)}
                           className="p-1.5 rounded-lg border border-slate-200 hover:bg-amber-50 text-amber-700"
                           title={
-                            canEditStockDirect
-                              ? 'Ubah Barang & Stok Sistem'
-                              : 'Ubah Detail Barang'
+                            canEditDirectStock
+                              ? 'Ubah Barang & Stok Sistem (Admin / Head Kitchen)'
+                              : 'Ubah Barang'
                           }
                         >
                           <Edit3 className="w-3.5 h-3.5" />
@@ -3911,7 +3959,7 @@ Aturan kategori:
           title={`Ubah Barang — ${editingItem.name}`}
           initialData={editingItem}
           isEdit
-          canEditStockDirect={canEditStockDirect}
+          canEditDirectStock={canEditDirectStock}
           onClose={() => setEditingItem(null)}
           onSave={async (data) => {
             await onUpdateItem({ ...editingItem, ...data });
@@ -4038,8 +4086,14 @@ Aturan kategori:
       {cropRawImage && (
         <ImageCropModal
           imageSrc={cropRawImage}
-          onCancel={() => setCropRawImage(null)}
-          onConfirmCrop={handleProcessCatalogPhoto}
+          onCancel={() => {
+            if (cropRawImage.startsWith('blob:')) URL.revokeObjectURL(cropRawImage);
+            setCropRawImage(null);
+          }}
+          onConfirmCrop={(croppedDataUrl) => {
+            if (cropRawImage.startsWith('blob:')) URL.revokeObjectURL(cropRawImage);
+            handleProcessCatalogPhoto(croppedDataUrl);
+          }}
         />
       )}
 
@@ -4061,7 +4115,7 @@ function ItemFormModal({
   title,
   initialData,
   isEdit = false,
-  canEditStockDirect = false,
+  canEditDirectStock = false,
   onClose,
   onSave,
 }) {
@@ -4072,7 +4126,7 @@ function ItemFormModal({
   const [unit, setUnit] = useState(initialData?.unit || 'pcs');
   const [minStock, setMinStock] = useState(initialData?.minStock ?? 10);
 
-  const isStockEditable = !isEdit || canEditStockDirect;
+  const isStockLocked = isEdit && !canEditDirectStock;
 
   const handleSubmit = (e) => {
     e.preventDefault();
@@ -4081,7 +4135,7 @@ function ItemFormModal({
       itemCode: itemCode.trim() || 'KTC-001',
       name: name.trim(),
       category,
-      stock: isStockEditable ? Number(stock || 0) : Number(initialData?.stock ?? 0),
+      stock: Number(stock || 0),
       unit: unit.trim() || 'pcs',
       minStock: Number(minStock || 0),
     });
@@ -4148,13 +4202,13 @@ function ItemFormModal({
               type="number"
               step="any"
               min="0"
-              disabled={!isStockEditable}
+              disabled={isStockLocked}
               value={stock}
               onChange={(e) => setStock(e.target.value)}
               className={`w-full px-3 py-2 rounded-xl font-extrabold ${
-                isEdit && canEditStockDirect
-                  ? 'bg-amber-50/70 text-slate-900 border-2 border-[#C88A3B] focus:outline-none focus:ring-2 focus:ring-[#C88A3B]/40'
-                  : 'bg-white text-slate-900 border border-[#DFD2C0] disabled:bg-slate-100 disabled:text-slate-400'
+                isStockLocked
+                  ? 'bg-slate-100 text-slate-500 border border-[#DFD2C0] cursor-not-allowed'
+                  : 'bg-white text-slate-900 border-2 border-[#C88A3B]'
               }`}
             />
           </div>
@@ -4187,15 +4241,15 @@ function ItemFormModal({
           </div>
         </div>
 
-        {isEdit && canEditStockDirect && (
+        {isEdit && canEditDirectStock && (
           <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 px-3 py-2 rounded-xl font-semibold">
-            *Sebagai Admin / Head Kitchen, Anda dapat mengubah langsung angka <strong>Stok Sistem</strong>. Perubahan otomatis tercatat sebagai transaksi <code>ADJUSTMENT</code> di database.
+            *Hak akses Admin / Head Kitchen: Perubahan pada <strong>Stok Sistem</strong> otomatis dicatat ke riwayat database sebagai penyesuaian stok.
           </p>
         )}
 
-        {isEdit && !canEditStockDirect && (
+        {isEdit && !canEditDirectStock && (
           <p className="text-[11px] text-slate-500">
-            *Kolom Stok Sistem terkunci (hanya <strong>Admin</strong> dan <strong>Head Kitchen</strong> yang dapat mengubah stok langsung saat edit barang).
+            *Stok Sistem hanya dapat diubah langsung oleh <strong>Admin</strong> atau <strong>Head Kitchen</strong>, atau melalui transaksi Barang Masuk / Pemakaian Shift.
           </p>
         )}
 
@@ -4410,7 +4464,7 @@ function ItemSearchSelect({ items, selectedItemId, onSelectItem }) {
 }
 
 // ============================================================================
-// 9. HALAMAN BARANG MASUK (DENGAN TOMBOL EDIT JUMLAH SETELAH KONFIRMASI)
+// 9. HALAMAN BARANG MASUK
 // ============================================================================
 
 function BarangMasukPage({
@@ -4420,8 +4474,8 @@ function BarangMasukPage({
   currentUser,
   canApproveAudit,
   onConfirmStockIn,
-  onEditStockInTransaction,
   onReverseTransaction,
+  onEditStockInTransaction,
   showNotice,
 }) {
   const [date, setDate] = useState(() => getTodayIso());
@@ -4453,8 +4507,8 @@ function BarangMasukPage({
   const [isScanningSurat, setIsScanningSurat] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
-  const [editingTrx, setEditingTrx] = useState(null);
   const [reversingTrx, setReversingTrx] = useState(null);
+  const [editingStockInTrx, setEditingStockInTrx] = useState(null);
 
   const addRow = () => {
     const defaultItem = items[0];
@@ -4482,9 +4536,8 @@ function BarangMasukPage({
   const handleUploadSurat = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => setCropRawImage(reader.result);
-    reader.readAsDataURL(file);
+    const objectUrl = URL.createObjectURL(file);
+    setCropRawImage(objectUrl);
     e.target.value = '';
   };
 
@@ -4492,57 +4545,72 @@ function BarangMasukPage({
     setCropRawImage(null);
     setIsScanningSurat(true);
     try {
-      const prompt = `Baca foto Surat Jalan 2 kolom ini (kolom tabel sebelah kiri DAN kolom tabel sebelah kanan) dan ekstrak seluruh item barang ke dalam format JSON valid tanpa markdown tambahan.
-Setiap item harus memiliki field:
-- "kode": string (kode barang, contoh: PF-POU-CHP-001, D-VGE-FFS-001)
-- "nama": string (nama barang lengkap)
-- "qty": number (angka kuantitas di kolom KTS., abaikan tanda centang atau coretan di samping angka. Perhatikan titik ribuan Indonesia: "3.000" artinya 3000)
-- "satuan": string (satuan barang, misalnya Kg, pack, Botol, Kaleng, Dus, Loyang, Loaf, Butir, PCS)
-
-Abaikan header alamat, tanggal, nomor DO, tanda tangan, dan ringkasan total di bagian bawah. Jika ada angka yang meragukan, sertakan field "catatan" singkat.
-
-Kembalikan objek JSON dengan struktur:
+      const prompt = `Baca foto Surat Jalan ini dan ekstrak seluruh item barang (baik dari tabel kolom kiri maupun kolom kanan jika ada 2 kolom) ke dalam format JSON valid tanpa markdown tambahan.
+Kembalikan objek JSON dengan field "items" berupa array:
 {
   "items": [
-    { "kode": "kode barang", "nama": "nama barang lengkap", "qty": 10, "satuan": "pack" }
+    { "kode": "PF-POU-CHP-001", "nama": "Chicken Chops @150gr", "qty": 10, "satuan": "pack" }
   ]
-}`;
+}
+Setiap item harus memiliki field:
+- "kode": string (kode barang)
+- "nama": string (nama barang lengkap)
+- "qty": number (angka kuantitas saja, abaikan tanda centang atau coretan di samping angka; ubah pemisah ribuan titik seperti 3.000 menjadi 3000)
+- "satuan": string (satuan barang, misalnya Kg, pack, Botol, Kaleng, Dus, Loyang, Loaf, Butir, PCS)
+
+Abaikan header alamat, tanggal, nomor DO, tanda tangan, dan ringkasan total di bagian bawah. Jika ada angka yang meragukan, sertakan field "catatan" singkat.`;
 
       const res = await scanImageWithGemini(croppedDataUrl, prompt);
-      const extracted = Array.isArray(res)
-        ? res
-        : Array.isArray(res?.items)
-        ? res.items
-        : Array.isArray(res?.matchedItems)
-        ? res.matchedItems
-        : Array.isArray(res?.barang)
-        ? res.barang
-        : Object.values(res || {}).find((v) => Array.isArray(v)) || [];
-      const doNum = `DO.${date.replace(/-/g, '.')}`;
+      let extracted = [];
+      if (Array.isArray(res)) {
+        extracted = res;
+      } else if (res && typeof res === 'object') {
+        const candidateArray = Object.values(res).find((v) => Array.isArray(v));
+        if (candidateArray) {
+          extracted = candidateArray;
+        }
+      }
+      const doNum = res?.doNumber || 'DO.2026.12.001';
 
       const mappedRows = [];
+      const rowByItemId = new Map();
       const doubtfulNotes = [];
       const unmatchedNames = [];
 
       extracted.forEach((m, idx) => {
-        const rawKode = m.kode || m.itemCode || '';
-        const rawNama = m.nama || m.name || '';
-        const rawQty = Number(m.qty || 0);
-        const rawSatuan = m.satuan || m.unit || '';
+        const rawKode = m.kode || m.itemCode || m['KODE BARANG'] || '';
+        const rawNama = m.nama || m.name || m['NAMA BARANG'] || '';
+        const rawQty =
+          Number(
+            String(m.qty ?? m['KTS.'] ?? m.kts ?? 0)
+              .replace(/\./g, '')
+              .replace(',', '.')
+          ) || Number(m.qty || 0);
+        const rawSatuan = m.satuan || m.unit || m['SATUAN'] || '';
 
         const found = findBestMatchingStockItem(items, rawKode, rawNama);
         if (found) {
           if (m.catatan) {
             doubtfulNotes.push(`${found.name}: ${m.catatan}`);
           }
-          mappedRows.push({
-            rowId: `scan-${Date.now()}-${idx}`,
-            itemId: found.id,
-            qty: String(rawQty || 1),
-            unit: rawSatuan || found.unit,
-            batchCode: doNum,
-            expiryDate: getOffsetDateIso(7),
-          });
+          const addQty = rawQty > 0 ? rawQty : 1;
+          const existingRow = rowByItemId.get(found.id);
+
+          // Gabungkan otomatis jika barang yang sama terbaca lebih dari 1 kali (cegah duplikat)
+          if (existingRow) {
+            existingRow.qty = String(Number((Number(existingRow.qty || 0) + addQty).toFixed(3)));
+          } else {
+            const newRow = {
+              rowId: `scan-${Date.now()}-${idx}`,
+              itemId: found.id,
+              qty: String(addQty),
+              unit: rawSatuan || found.unit,
+              batchCode: doNum,
+              expiryDate: getOffsetDateIso(7),
+            };
+            rowByItemId.set(found.id, newRow);
+            mappedRows.push(newRow);
+          }
         } else if (rawNama || rawKode) {
           unmatchedNames.push(`${rawNama || rawKode} (${rawQty || 1})`);
         }
@@ -4550,30 +4618,30 @@ Kembalikan objek JSON dengan struktur:
 
       if (mappedRows.length > 0) {
         setRows(mappedRows);
-        const extraUnmatched =
+        const noteSuffix =
+          doubtfulNotes.length > 0 ? ` | Catatan scan: ${doubtfulNotes.join('; ')}` : '';
+        setNote(`Surat Jalan Kapital Logistik${noteSuffix}`);
+        const unmatchedHint =
           unmatchedNames.length > 0
-            ? ` • ${unmatchedNames.length} item belum ada di Daftar Stok (${unmatchedNames.slice(0, 3).join(', ')})`
+            ? ` (${unmatchedNames.length} item di surat belum ada di Daftar Stok)`
             : '';
-        setNote(
-          doubtfulNotes.length > 0
-            ? `Surat Jalan (${doNum}) • Cek catatan: ${doubtfulNotes.join('; ')}`
-            : `Penerimaan Surat Jalan (${doNum})`
-        );
         showNotice(
-          'Surat Jalan Terbaca',
-          doubtfulNotes.length > 0
-            ? `${mappedRows.length} barang terisi otomatis${extraUnmatched}. Perhatian angka meragukan: ${doubtfulNotes.join('; ')}`
-            : `${mappedRows.length} barang yang cocok dengan Daftar Stok otomatis diisikan ke form${extraUnmatched}.`
+          'Surat Kapitalan Terbaca',
+          `${mappedRows.length} barang unik yang cocok dengan Daftar Stok otomatis diisikan ke form${unmatchedHint}.${
+            doubtfulNotes.length > 0 ? ' Periksa catatan angka meragukan di keterangan.' : ''
+          }`
         );
-      } else if (extracted.length > 0) {
+      } else if (unmatchedNames.length > 0) {
         showNotice(
-          `${extracted.length} Barang Terbaca, Tapi Belum Ada di Daftar Stok`,
-          `Item terbaca di foto: ${unmatchedNames.slice(0, 4).join(', ')}. Pastikan nama/kode barang sudah didaftarkan di menu Daftar Stok.`
+          'Barang di Surat Belum Ada di Daftar Stok',
+          `Terbaca ${unmatchedNames.length} item (${unmatchedNames
+            .slice(0, 4)
+            .join(', ')}...), namun belum ada yang cocok di menu Daftar Stok.`
         );
       } else {
         showNotice(
           'Tidak Ada Barang Terbaca',
-          'Pastikan area tabel surat jalan masuk ke dalam kotak crop dan tulisan terlihat jelas.'
+          'Pastikan area tabel surat jalan terlihat jelas atau gunakan tombol "Langsung Scan Seluruh Foto".'
         );
       }
     } catch (err) {
@@ -4874,7 +4942,7 @@ Kembalikan objek JSON dengan struktur:
             Riwayat Barang Masuk (Ledger Database)
           </h3>
           <span className="text-[11px] text-slate-500">
-            *Klik tombol <strong>Edit</strong> untuk langsung menyesuaikan jumlah barang masuk tanpa ketik ulang
+            *Salah jumlah setelah konfirmasi? Klik tombol <strong>Edit</strong> untuk menyesuaikan langsung tanpa ketik ulang.
           </span>
         </div>
         <div className="overflow-x-auto">
@@ -4917,9 +4985,9 @@ Kembalikan objek JSON dengan struktur:
                       <div className="inline-flex items-center justify-end gap-1.5">
                         <button
                           type="button"
-                          onClick={() => setEditingTrx(trx)}
+                          onClick={() => setEditingStockInTrx(trx)}
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-800 font-bold"
-                          title="Edit Jumlah Barang Masuk"
+                          title="Sesuaikan Jumlah Barang Masuk Tanpa Ketik Ulang"
                         >
                           <Edit3 className="w-3 h-3" />
                           <span>Edit</span>
@@ -4957,18 +5025,24 @@ Kembalikan objek JSON dengan struktur:
       {cropRawImage && (
         <ImageCropModal
           imageSrc={cropRawImage}
-          onCancel={() => setCropRawImage(null)}
-          onConfirmCrop={handleProcessSuratKapitalan}
+          onCancel={() => {
+            if (cropRawImage.startsWith('blob:')) URL.revokeObjectURL(cropRawImage);
+            setCropRawImage(null);
+          }}
+          onConfirmCrop={(croppedDataUrl) => {
+            if (cropRawImage.startsWith('blob:')) URL.revokeObjectURL(cropRawImage);
+            handleProcessSuratKapitalan(croppedDataUrl);
+          }}
         />
       )}
 
-      {editingTrx && (
+      {editingStockInTrx && (
         <EditStockInDialog
-          trx={editingTrx}
-          onCancel={() => setEditingTrx(null)}
-          onConfirm={async (updatedData) => {
-            await onEditStockInTransaction(editingTrx, updatedData);
-            setEditingTrx(null);
+          trx={editingStockInTrx}
+          onCancel={() => setEditingStockInTrx(null)}
+          onConfirm={async (updatedValues) => {
+            await onEditStockInTransaction(editingStockInTrx, updatedValues);
+            setEditingStockInTrx(null);
           }}
         />
       )}
@@ -5028,9 +5102,8 @@ function PemakaianShiftPage({
   const handleUploadUsageSheet = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => setCropRawImage(reader.result);
-    reader.readAsDataURL(file);
+    const objectUrl = URL.createObjectURL(file);
+    setCropRawImage(objectUrl);
     e.target.value = '';
   };
 
@@ -5536,8 +5609,14 @@ Kembalikan JSON dengan format:
       {cropRawImage && (
         <ImageCropModal
           imageSrc={cropRawImage}
-          onCancel={() => setCropRawImage(null)}
-          onConfirmCrop={handleProcessUsageSheet}
+          onCancel={() => {
+            if (cropRawImage.startsWith('blob:')) URL.revokeObjectURL(cropRawImage);
+            setCropRawImage(null);
+          }}
+          onConfirmCrop={(croppedDataUrl) => {
+            if (cropRawImage.startsWith('blob:')) URL.revokeObjectURL(cropRawImage);
+            handleProcessUsageSheet(croppedDataUrl);
+          }}
         />
       )}
     </div>
@@ -6327,151 +6406,8 @@ function StockOpnamePage({
 }
 
 // ============================================================================
-// 13. KOMPONEN MODAL PENDUKUNG
+// 13. KOMPONEN MODAL PENDUKUNG (MOBILE TOUCH CROP + EDIT BARANG MASUK + CLOUD API KEY)
 // ============================================================================
-
-function EditStockInDialog({ trx, onCancel, onConfirm }) {
-  const [newQty, setNewQty] = useState(String(trx.qty ?? ''));
-  const [newUnit, setNewUnit] = useState(trx.unit || 'pcs');
-  const [newBatchCode, setNewBatchCode] = useState(trx.batchCode || '');
-  const [newExpiryDate, setNewExpiryDate] = useState(trx.expiryDate || '');
-  const [editReason, setEditReason] = useState('Penyesuaian jumlah barang masuk');
-  const [loading, setLoading] = useState(false);
-  const [errorMsg, setErrorMsg] = useState('');
-
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    setErrorMsg('');
-    if (Number(newQty) <= 0) {
-      setErrorMsg('Jumlah barang harus lebih dari 0.');
-      return;
-    }
-    setLoading(true);
-    try {
-      await onConfirm({
-        newQty: Number(newQty),
-        newUnit,
-        newBatchCode,
-        newExpiryDate,
-        editReason,
-      });
-    } catch (err) {
-      setErrorMsg(err.message || 'Gagal menyimpan perubahan barang masuk.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  return (
-    <div className="fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-4">
-      <form
-        onSubmit={handleSubmit}
-        className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-slate-200 space-y-4 text-xs"
-      >
-        <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-sky-50 text-sky-700 flex items-center justify-center shrink-0">
-              <Edit3 className="w-5 h-5" />
-            </div>
-            <div>
-              <h3 className="text-sm font-extrabold text-slate-900">Edit Jumlah Barang Masuk</h3>
-              <p className="text-[11px] text-slate-500 font-semibold">
-                {trx.itemName} (Sebelumnya: {trx.qty} {trx.unit})
-              </p>
-            </div>
-          </div>
-          <button type="button" onClick={onCancel} className="text-slate-400 hover:text-slate-700">
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-
-        <div className="grid grid-cols-2 gap-3">
-          <div>
-            <label className="block font-bold text-slate-700 mb-1">Jumlah Baru</label>
-            <input
-              type="number"
-              step="any"
-              min="0.01"
-              required
-              autoFocus
-              value={newQty}
-              onChange={(e) => setNewQty(e.target.value)}
-              className="w-full px-3 py-2 bg-white text-slate-900 border-2 border-[#C88A3B] rounded-xl font-extrabold focus:outline-none focus:ring-2 focus:ring-[#C88A3B]/40"
-            />
-          </div>
-          <div>
-            <label className="block font-bold text-slate-700 mb-1">Satuan</label>
-            <input
-              list="edit-in-unit-list"
-              value={newUnit}
-              onChange={(e) => setNewUnit(e.target.value)}
-              className="w-full px-3 py-2 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-semibold"
-            />
-            <datalist id="edit-in-unit-list">
-              {UNIT_OPTIONS.map((u) => (
-                <option key={u} value={u} />
-              ))}
-            </datalist>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-2 gap-3">
-          <div>
-            <label className="block font-bold text-slate-700 mb-1">Batch / No. DO</label>
-            <input
-              type="text"
-              value={newBatchCode}
-              onChange={(e) => setNewBatchCode(e.target.value)}
-              className="w-full px-3 py-2 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-mono"
-            />
-          </div>
-          <div>
-            <label className="block font-bold text-slate-700 mb-1">Tanggal Expired</label>
-            <input
-              type="date"
-              value={newExpiryDate}
-              onChange={(e) => setNewExpiryDate(e.target.value)}
-              className="w-full px-3 py-2 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-semibold"
-            />
-          </div>
-        </div>
-
-        <div>
-          <label className="block font-bold text-slate-700 mb-1">Catatan / Alasan Edit</label>
-          <input
-            type="text"
-            value={editReason}
-            onChange={(e) => setEditReason(e.target.value)}
-            className="w-full px-3 py-2 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-semibold"
-          />
-        </div>
-
-        {errorMsg && (
-          <p className="text-rose-600 font-semibold bg-rose-50 border border-rose-200 px-3 py-2 rounded-xl">
-            {errorMsg}
-          </p>
-        )}
-
-        <div className="flex justify-end gap-2 pt-2">
-          <button
-            type="button"
-            onClick={onCancel}
-            className="px-4 py-2 rounded-xl border border-slate-200 font-semibold text-slate-600"
-          >
-            Batal
-          </button>
-          <button
-            type="submit"
-            disabled={loading}
-            className="px-4 py-2 rounded-xl bg-[#1C1512] hover:bg-[#2F231E] disabled:opacity-50 text-[#FAF5ED] font-extrabold"
-          >
-            {loading ? 'Menyimpan...' : 'Simpan Jumlah Baru'}
-          </button>
-        </div>
-      </form>
-    </div>
-  );
-}
 
 function ExcelPreviewModal({ payload, onClose, onDownload }) {
   const { headerTitle, rightGroupTitle, rightColumns, dateList, rows } = payload;
@@ -6623,7 +6559,7 @@ function ExcelPreviewModal({ payload, onClose, onDownload }) {
 
 function ImageCropModal({ imageSrc, onCancel, onConfirmCrop }) {
   const imgRef = useRef(null);
-  const [cropBox, setCropBox] = useState({ x: 6, y: 12, width: 88, height: 76 });
+  const [cropBox, setCropBox] = useState({ x: 5, y: 5, width: 90, height: 90 });
   const [dragState, setDragState] = useState(null);
   const [processingCrop, setProcessingCrop] = useState(false);
 
@@ -6634,11 +6570,11 @@ function ImageCropModal({ imageSrc, onCancel, onConfirmCrop }) {
     return { clientX: e.clientX, clientY: e.clientY };
   };
 
-  const handleStartDrag = (e, mode) => {
+  const handlePointerStart = (e, mode) => {
     if (e.cancelable) e.preventDefault();
     e.stopPropagation();
     const rect = imgRef.current?.getBoundingClientRect();
-    if (!rect) return;
+    if (!rect || rect.width === 0 || rect.height === 0) return;
     const { clientX, clientY } = getPointerCoords(e);
     setDragState({
       mode,
@@ -6651,7 +6587,7 @@ function ImageCropModal({ imageSrc, onCancel, onConfirmCrop }) {
 
   useEffect(() => {
     if (!dragState) return;
-    const handleMove = (e) => {
+    const handlePointerMove = (e) => {
       if (e.cancelable) e.preventDefault();
       const { clientX, clientY } = getPointerCoords(e);
       const dxPct = ((clientX - dragState.startX) / dragState.rect.width) * 100;
@@ -6693,6 +6629,7 @@ function ImageCropModal({ imageSrc, onCancel, onConfirmCrop }) {
         const maxDy = init.height - minSize;
         const clampedDy = Math.max(-init.y, Math.min(maxDy, dyPct));
         setCropBox({
+          ...init,
           x: init.x + clampedDx,
           y: init.y + clampedDy,
           width: init.width - clampedDx,
@@ -6700,18 +6637,17 @@ function ImageCropModal({ imageSrc, onCancel, onConfirmCrop }) {
         });
       }
     };
+    const handlePointerEnd = () => setDragState(null);
 
-    const handleEnd = () => setDragState(null);
-
-    window.addEventListener('mousemove', handleMove);
-    window.addEventListener('mouseup', handleEnd);
-    window.addEventListener('touchmove', handleMove, { passive: false });
-    window.addEventListener('touchend', handleEnd);
+    window.addEventListener('mousemove', handlePointerMove);
+    window.addEventListener('mouseup', handlePointerEnd);
+    window.addEventListener('touchmove', handlePointerMove, { passive: false });
+    window.addEventListener('touchend', handlePointerEnd);
     return () => {
-      window.removeEventListener('mousemove', handleMove);
-      window.removeEventListener('mouseup', handleEnd);
-      window.removeEventListener('touchmove', handleMove);
-      window.removeEventListener('touchend', handleEnd);
+      window.removeEventListener('mousemove', handlePointerMove);
+      window.removeEventListener('mouseup', handlePointerEnd);
+      window.removeEventListener('touchmove', handlePointerMove);
+      window.removeEventListener('touchend', handlePointerEnd);
     };
   }, [dragState]);
 
@@ -6720,8 +6656,9 @@ function ImageCropModal({ imageSrc, onCancel, onConfirmCrop }) {
     if (!img || processingCrop) return;
     setProcessingCrop(true);
     try {
-      // Gunakan dimensi natural langsung dari elemen <img> karena browser HP modern
-      // sudah menyelaraskan orientasi EXIF <img> dengan kotak preview di layar.
+      if (img.decode) {
+        await img.decode().catch(() => {});
+      }
       const natW = img.naturalWidth || img.width || 800;
       const natH = img.naturalHeight || img.height || 600;
 
@@ -6730,8 +6667,7 @@ function ImageCropModal({ imageSrc, onCancel, onConfirmCrop }) {
       const sw = Math.max(10, Math.round((cropBox.width / 100) * natW));
       const sh = Math.max(10, Math.round((cropBox.height / 100) * natH));
 
-      // Resolusi 1600px & kualitas 0.90 agar teks kecil dari kamera HP tetap tajam terbaca
-      const maxDim = 1600;
+      const maxDim = 1280;
       const scale = Math.min(1, maxDim / Math.max(sw, sh));
       const canvas = document.createElement('canvas');
       canvas.width = Math.max(1, Math.round(sw * scale));
@@ -6741,20 +6677,23 @@ function ImageCropModal({ imageSrc, onCancel, onConfirmCrop }) {
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
 
-      onConfirmCrop(canvas.toDataURL('image/jpeg', 0.9));
+      onConfirmCrop(canvas.toDataURL('image/jpeg', 0.82));
     } finally {
       setProcessingCrop(false);
     }
   };
 
-  const handleFullImageScan = () => {
+  const handleFullImageScan = async () => {
     const img = imgRef.current;
     if (!img || processingCrop) return;
     setProcessingCrop(true);
     try {
+      if (img.decode) {
+        await img.decode().catch(() => {});
+      }
       const natW = img.naturalWidth || img.width || 800;
       const natH = img.naturalHeight || img.height || 600;
-      const maxDim = 1600;
+      const maxDim = 1280;
       const scale = Math.min(1, maxDim / Math.max(natW, natH));
       const canvas = document.createElement('canvas');
       canvas.width = Math.max(1, Math.round(natW * scale));
@@ -6763,28 +6702,28 @@ function ImageCropModal({ imageSrc, onCancel, onConfirmCrop }) {
       ctx.fillStyle = '#FFFFFF';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(img, 0, 0, natW, natH, 0, 0, canvas.width, canvas.height);
-      onConfirmCrop(canvas.toDataURL('image/jpeg', 0.9));
+      onConfirmCrop(canvas.toDataURL('image/jpeg', 0.82));
     } finally {
       setProcessingCrop(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/80 flex items-center justify-center p-2 sm:p-4">
+    <div className="fixed inset-0 z-50 bg-slate-900/80 flex items-center justify-center p-3 sm:p-4">
       <div className="bg-white rounded-2xl max-w-2xl w-full p-4 sm:p-5 shadow-2xl border border-slate-200 space-y-3">
         <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
           <div className="flex items-center gap-2">
             <Crop className="w-4 h-4 text-[#C88A3B]" />
             <div>
               <h3 className="text-sm font-extrabold text-slate-900">
-                Potong (Crop) Area Tabel Barang
+                Potong Area Tabel pada Foto
               </h3>
               <p className="text-[11px] text-slate-500">
-                Geser kotak dengan jari/mouse atau tarik titik sudut untuk menyesuaikan area tabel.
+                Geser kotak tengah atau tarik ke-4 sudut lingkaran emas dengan jari / mouse
               </p>
             </div>
           </div>
-          <button type="button" onClick={onCancel} className="p-1 text-slate-400 hover:text-slate-700">
+          <button type="button" onClick={onCancel} className="text-slate-400 hover:text-slate-700 p-1">
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -6796,20 +6735,20 @@ function ImageCropModal({ imageSrc, onCancel, onConfirmCrop }) {
               src={imageSrc}
               alt="Preview Crop"
               draggable={false}
-              className="max-h-[56vh] w-auto block opacity-85 pointer-events-none"
+              className="max-h-[55vh] w-auto block opacity-85 pointer-events-none"
             />
             <div
-              onMouseDown={(e) => handleStartDrag(e, 'move')}
-              onTouchStart={(e) => handleStartDrag(e, 'move')}
+              onMouseDown={(e) => handlePointerStart(e, 'move')}
+              onTouchStart={(e) => handlePointerStart(e, 'move')}
               style={{
                 left: `${cropBox.x}%`,
                 top: `${cropBox.y}%`,
                 width: `${cropBox.width}%`,
                 height: `${cropBox.height}%`,
               }}
-              className="absolute border-2 border-[#D9A760] bg-white/10 shadow-[0_0_0_9999px_rgba(0,0,0,0.55)] cursor-move touch-none"
+              className="absolute border-2 border-[#D9A760] bg-white/10 shadow-[0_0_0_9999px_rgba(0,0,0,0.5)] cursor-move touch-none"
             >
-              {/* Garis bantu grid 3x3 agar mudah meluruskan tabel */}
+              {/* Garis bantu grid 3x3 */}
               <div className="absolute inset-0 grid grid-cols-3 grid-rows-3 pointer-events-none">
                 <div className="border-r border-b border-white/25" />
                 <div className="border-r border-b border-white/25" />
@@ -6822,31 +6761,31 @@ function ImageCropModal({ imageSrc, onCancel, onConfirmCrop }) {
                 <div />
               </div>
 
-              {/* 4 Titik Sudut Besar (Mudah ditarik di layar sentuh HP) */}
+              {/* 4 Sudut Tarik Besar (Mudah Disentuh Jari di HP) */}
               <div
-                onMouseDown={(e) => handleStartDrag(e, 'nw')}
-                onTouchStart={(e) => handleStartDrag(e, 'nw')}
+                onMouseDown={(e) => handlePointerStart(e, 'nw')}
+                onTouchStart={(e) => handlePointerStart(e, 'nw')}
                 className="w-7 h-7 -left-3.5 -top-3.5 absolute flex items-center justify-center cursor-nwse-resize touch-none"
               >
                 <span className="w-4 h-4 bg-[#D9A760] border-2 border-white rounded-full shadow" />
               </div>
               <div
-                onMouseDown={(e) => handleStartDrag(e, 'ne')}
-                onTouchStart={(e) => handleStartDrag(e, 'ne')}
+                onMouseDown={(e) => handlePointerStart(e, 'ne')}
+                onTouchStart={(e) => handlePointerStart(e, 'ne')}
                 className="w-7 h-7 -right-3.5 -top-3.5 absolute flex items-center justify-center cursor-nesw-resize touch-none"
               >
                 <span className="w-4 h-4 bg-[#D9A760] border-2 border-white rounded-full shadow" />
               </div>
               <div
-                onMouseDown={(e) => handleStartDrag(e, 'sw')}
-                onTouchStart={(e) => handleStartDrag(e, 'sw')}
+                onMouseDown={(e) => handlePointerStart(e, 'sw')}
+                onTouchStart={(e) => handlePointerStart(e, 'sw')}
                 className="w-7 h-7 -left-3.5 -bottom-3.5 absolute flex items-center justify-center cursor-nesw-resize touch-none"
               >
                 <span className="w-4 h-4 bg-[#D9A760] border-2 border-white rounded-full shadow" />
               </div>
               <div
-                onMouseDown={(e) => handleStartDrag(e, 'se')}
-                onTouchStart={(e) => handleStartDrag(e, 'se')}
+                onMouseDown={(e) => handlePointerStart(e, 'se')}
+                onTouchStart={(e) => handlePointerStart(e, 'se')}
                 className="w-7 h-7 -right-3.5 -bottom-3.5 absolute flex items-center justify-center cursor-nwse-resize touch-none"
               >
                 <span className="w-4 h-4 bg-[#D9A760] border-2 border-white rounded-full shadow" />
@@ -6855,12 +6794,12 @@ function ImageCropModal({ imageSrc, onCancel, onConfirmCrop }) {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-1">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
           <button
             type="button"
             disabled={processingCrop}
             onClick={handleFullImageScan}
-            className="px-3.5 py-2 rounded-xl border border-[#C88A3B] bg-amber-50 text-[#1C1512] font-extrabold hover:bg-amber-100"
+            className="px-3 py-2 rounded-xl border border-[#C88A3B] bg-[#FAF5ED] hover:bg-[#F3E9DB] font-bold text-[#1C1512]"
           >
             Langsung Scan Seluruh Foto
           </button>
@@ -6868,7 +6807,7 @@ function ImageCropModal({ imageSrc, onCancel, onConfirmCrop }) {
             <button
               type="button"
               onClick={onCancel}
-              className="px-4 py-2 rounded-xl border border-slate-200 font-semibold text-slate-600"
+              className="px-3.5 py-2 rounded-xl border border-slate-200 font-semibold text-slate-600"
             >
               Batal
             </button>
@@ -6876,13 +6815,158 @@ function ImageCropModal({ imageSrc, onCancel, onConfirmCrop }) {
               type="button"
               disabled={processingCrop}
               onClick={executeCrop}
-              className="px-4 py-2 rounded-xl bg-[#1C1512] text-[#FAF5ED] font-extrabold disabled:opacity-50"
+              className="px-4 py-2 rounded-xl bg-[#1C1512] text-[#FAF5ED] font-extrabold"
             >
               {processingCrop ? 'Memproses...' : 'Potong & Baca Foto'}
             </button>
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+function EditStockInDialog({ trx, onCancel, onConfirm }) {
+  const [newQty, setNewQty] = useState(String(trx.qty ?? ''));
+  const [newUnit, setNewUnit] = useState(trx.unit || 'pcs');
+  const [newBatchCode, setNewBatchCode] = useState(trx.batchCode || '');
+  const [newExpiryDate, setNewExpiryDate] = useState(trx.expiryDate || '');
+  const [editReason, setEditReason] = useState('Penyesuaian jumlah barang masuk');
+  const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setErrorMsg('');
+    if (Number(newQty) <= 0) {
+      setErrorMsg('Jumlah barang harus lebih dari 0.');
+      return;
+    }
+    setLoading(true);
+    try {
+      await onConfirm({
+        newQty: Number(newQty),
+        newUnit,
+        newBatchCode,
+        newExpiryDate,
+        editReason,
+      });
+    } catch (err) {
+      setErrorMsg(err.message || 'Gagal menyimpan perubahan barang masuk.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-4">
+      <form
+        onSubmit={handleSubmit}
+        className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-slate-200 space-y-4 text-xs"
+      >
+        <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-sky-50 text-sky-700 flex items-center justify-center shrink-0">
+              <Edit3 className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-sm font-extrabold text-slate-900">
+                Edit Jumlah Barang Masuk
+              </h3>
+              <p className="text-[11px] text-slate-500 font-semibold">
+                {trx.itemName} (Sebelumnya: {trx.qty} {trx.unit})
+              </p>
+            </div>
+          </div>
+          <button type="button" onClick={onCancel} className="text-slate-400 hover:text-slate-700">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Jumlah Baru</label>
+            <input
+              type="number"
+              step="any"
+              min="0.01"
+              required
+              autoFocus
+              value={newQty}
+              onChange={(e) => setNewQty(e.target.value)}
+              className="w-full px-3 py-2 bg-white text-slate-900 border-2 border-[#C88A3B] rounded-xl font-extrabold focus:outline-none focus:ring-2 focus:ring-[#C88A3B]/40"
+            />
+          </div>
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Satuan</label>
+            <input
+              list="edit-in-unit-list"
+              value={newUnit}
+              onChange={(e) => setNewUnit(e.target.value)}
+              className="w-full px-3 py-2 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-semibold"
+            />
+            <datalist id="edit-in-unit-list">
+              {UNIT_OPTIONS.map((u) => (
+                <option key={u} value={u} />
+              ))}
+            </datalist>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Batch / No. DO</label>
+            <input
+              type="text"
+              value={newBatchCode}
+              onChange={(e) => setNewBatchCode(e.target.value)}
+              className="w-full px-3 py-2 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-mono"
+            />
+          </div>
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Tanggal Expired</label>
+            <input
+              type="date"
+              value={newExpiryDate}
+              onChange={(e) => setNewExpiryDate(e.target.value)}
+              className="w-full px-3 py-2 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-semibold"
+            />
+          </div>
+        </div>
+
+        <div>
+          <label className="block font-bold text-slate-700 mb-1">Catatan / Alasan Edit</label>
+          <input
+            type="text"
+            value={editReason}
+            onChange={(e) => setEditReason(e.target.value)}
+            className="w-full px-3 py-2 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-semibold"
+          />
+        </div>
+
+        {errorMsg && (
+          <p className="text-rose-600 font-semibold bg-rose-50 border border-rose-200 px-3 py-2 rounded-xl">
+            {errorMsg}
+          </p>
+        )}
+
+        <div className="flex justify-end gap-2 pt-2">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="px-4 py-2 rounded-xl border border-slate-200 font-semibold text-slate-600"
+          >
+            Batal
+          </button>
+          <button
+            type="submit"
+            disabled={loading}
+            className="px-4 py-2 rounded-xl bg-[#1C1512] hover:bg-[#2F231E] disabled:opacity-50 text-[#FAF5ED] font-extrabold"
+          >
+            {loading ? 'Menyimpan...' : 'Simpan Jumlah Baru'}
+          </button>
+        </div>
+      </form>
     </div>
   );
 }
@@ -6996,23 +7080,26 @@ function ConfirmDialog({
   );
 }
 
-function ApiKeyInlineButton({ currentApiKey = '', onSaveKey }) {
+function ApiKeyInlineButton({ isSynced, onSaveCloudKey }) {
   const [open, setOpen] = useState(false);
-  const [inputKey, setInputKey] = useState(() => currentApiKey || getSavedApiKey());
+  const [hasKey, setHasKey] = useState(() => Boolean(getSavedApiKey()) || Boolean(isSynced));
+  const [inputKey, setInputKey] = useState(() => getSavedApiKey());
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    setInputKey(currentApiKey || getSavedApiKey());
-  }, [currentApiKey]);
-
-  const hasKey = Boolean((currentApiKey || getSavedApiKey()).trim());
+    setHasKey(Boolean(getSavedApiKey()) || Boolean(isSynced));
+  }, [isSynced]);
 
   const handleSave = async (e) => {
     e.preventDefault();
-    setOpen(false);
-    if (onSaveKey) {
-      await onSaveKey(inputKey);
-    } else {
-      setSavedApiKey(inputKey);
+    setSaving(true);
+    try {
+      await onSaveCloudKey(inputKey);
+      const exists = Boolean(inputKey.trim());
+      setHasKey(exists);
+      setOpen(false);
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -7021,7 +7108,7 @@ function ApiKeyInlineButton({ currentApiKey = '', onSaveKey }) {
       <button
         type="button"
         onClick={() => {
-          setInputKey(currentApiKey || getSavedApiKey());
+          setInputKey(getSavedApiKey());
           setOpen(true);
         }}
         className={`inline-flex items-center gap-1.5 text-xs font-bold px-3 py-2 rounded-xl border transition-colors ${
@@ -7054,16 +7141,16 @@ function ApiKeyInlineButton({ currentApiKey = '', onSaveKey }) {
             </div>
 
             <p className="text-slate-600 leading-relaxed">
-              Masukkan API Key <strong>Google Gemini</strong> (<code>AIzaSy...</code>) sekali saja. Key otomatis disimpan ke database Supabase sehingga <strong>seluruh HP, tablet, dan laptop dapur</strong> langsung bisa melakukan scan foto tanpa perlu mengisi ulang.
+              Masukkan API Key <strong>Google Gemini</strong> (<code>AIzaSy...</code>), <strong>Vertex AI</strong> (<code>AQ....</code>), atau <strong>OpenRouter</strong> (<code>sk-or-v1-...</code>). Setelah disimpan, key otomatis tersinkron ke cloud Supabase sehingga langsung aktif di semua HP dan laptop staf tanpa perlu diisi ulang.
             </p>
 
             <div>
-              <label className="block font-bold text-slate-700 mb-1">API Key Gemini:</label>
+              <label className="block font-bold text-slate-700 mb-1">API Key Scan Foto:</label>
               <input
                 type="password"
                 value={inputKey}
                 onChange={(e) => setInputKey(e.target.value)}
-                placeholder="AIzaSy..."
+                placeholder="AIzaSy... / AQ.... / sk-or-v1-..."
                 className="w-full px-3.5 py-2.5 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-mono"
               />
             </div>
@@ -7078,9 +7165,10 @@ function ApiKeyInlineButton({ currentApiKey = '', onSaveKey }) {
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 rounded-xl bg-[#1C1512] text-[#FAF5ED] font-extrabold"
+                disabled={saving}
+                className="px-4 py-2 rounded-xl bg-[#1C1512] disabled:opacity-50 text-[#FAF5ED] font-extrabold"
               >
-                Simpan ke Semua Perangkat
+                {saving ? 'Menyimpan ke Cloud...' : 'Simpan ke Semua Perangkat'}
               </button>
             </div>
           </form>
@@ -7591,4 +7679,4 @@ function downloadUsageChartImage({ usageRanking, periodLabel, cutoffIso, todayIs
       triggerBlobDownload(blob, `Grafik_Pemakaian_APK_Salatiga_${todayIso}.png`);
     }
   }, 'image/png');
-  }
+            }
