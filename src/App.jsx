@@ -4488,6 +4488,7 @@ Kembalikan objek JSON dengan struktur:
 
       const mappedRows = [];
       const doubtfulNotes = [];
+      const unmatchedNames = [];
 
       extracted.forEach((m, idx) => {
         const rawKode = m.kode || m.itemCode || '';
@@ -4508,11 +4509,17 @@ Kembalikan objek JSON dengan struktur:
             batchCode: doNum,
             expiryDate: getOffsetDateIso(7),
           });
+        } else if (rawNama || rawKode) {
+          unmatchedNames.push(`${rawNama || rawKode} (${rawQty || 1})`);
         }
       });
 
       if (mappedRows.length > 0) {
         setRows(mappedRows);
+        const extraUnmatched =
+          unmatchedNames.length > 0
+            ? ` • ${unmatchedNames.length} item belum ada di Daftar Stok (${unmatchedNames.slice(0, 3).join(', ')})`
+            : '';
         setNote(
           doubtfulNotes.length > 0
             ? `Surat Jalan (${doNum}) • Cek catatan: ${doubtfulNotes.join('; ')}`
@@ -4521,13 +4528,18 @@ Kembalikan objek JSON dengan struktur:
         showNotice(
           'Surat Jalan Terbaca',
           doubtfulNotes.length > 0
-            ? `${mappedRows.length} barang terisi otomatis. Perhatian angka meragukan: ${doubtfulNotes.join('; ')}`
-            : `${mappedRows.length} barang yang cocok dengan Daftar Stok otomatis diisikan ke form.`
+            ? `${mappedRows.length} barang terisi otomatis${extraUnmatched}. Perhatian angka meragukan: ${doubtfulNotes.join('; ')}`
+            : `${mappedRows.length} barang yang cocok dengan Daftar Stok otomatis diisikan ke form${extraUnmatched}.`
+        );
+      } else if (extracted.length > 0) {
+        showNotice(
+          `${extracted.length} Barang Terbaca, Tapi Belum Ada di Daftar Stok`,
+          `Item terbaca di foto: ${unmatchedNames.slice(0, 4).join(', ')}. Pastikan nama/kode barang sudah didaftarkan di menu Daftar Stok.`
         );
       } else {
         showNotice(
-          'Tidak Ada Barang Cocok',
-          'Tidak ditemukan barang pada surat yang sesuai dengan Daftar Stok Anda.'
+          'Tidak Ada Barang Terbaca',
+          'Pastikan area tabel surat jalan masuk ke dalam kotak crop dan tulisan terlihat jelas.'
         );
       }
     } catch (err) {
@@ -6577,18 +6589,27 @@ function ExcelPreviewModal({ payload, onClose, onDownload }) {
 
 function ImageCropModal({ imageSrc, onCancel, onConfirmCrop }) {
   const imgRef = useRef(null);
-  const [cropBox, setCropBox] = useState({ x: 8, y: 8, width: 84, height: 84 });
+  const [cropBox, setCropBox] = useState({ x: 6, y: 12, width: 88, height: 76 });
   const [dragState, setDragState] = useState(null);
+  const [processingCrop, setProcessingCrop] = useState(false);
 
-  const handleMouseDown = (e, mode) => {
-    e.preventDefault();
+  const getPointerCoords = (e) => {
+    if (e.touches && e.touches.length > 0) {
+      return { clientX: e.touches[0].clientX, clientY: e.touches[0].clientY };
+    }
+    return { clientX: e.clientX, clientY: e.clientY };
+  };
+
+  const handleStartDrag = (e, mode) => {
+    if (e.cancelable) e.preventDefault();
     e.stopPropagation();
     const rect = imgRef.current?.getBoundingClientRect();
     if (!rect) return;
+    const { clientX, clientY } = getPointerCoords(e);
     setDragState({
       mode,
-      startX: e.clientX,
-      startY: e.clientY,
+      startX: clientX,
+      startY: clientY,
       rect,
       initialBox: { ...cropBox },
     });
@@ -6596,94 +6617,200 @@ function ImageCropModal({ imageSrc, onCancel, onConfirmCrop }) {
 
   useEffect(() => {
     if (!dragState) return;
-    const handleMouseMove = (e) => {
-      const dxPct = ((e.clientX - dragState.startX) / dragState.rect.width) * 100;
-      const dyPct = ((e.clientY - dragState.startY) / dragState.rect.height) * 100;
+    const handleMove = (e) => {
+      if (e.cancelable) e.preventDefault();
+      const { clientX, clientY } = getPointerCoords(e);
+      const dxPct = ((clientX - dragState.startX) / dragState.rect.width) * 100;
+      const dyPct = ((clientY - dragState.startY) / dragState.rect.height) * 100;
       const init = dragState.initialBox;
+      const minSize = 12;
 
       if (dragState.mode === 'move') {
         const nx = Math.max(0, Math.min(100 - init.width, init.x + dxPct));
         const ny = Math.max(0, Math.min(100 - init.height, init.y + dyPct));
         setCropBox({ ...init, x: nx, y: ny });
       } else if (dragState.mode === 'se') {
-        const nw = Math.max(15, Math.min(100 - init.x, init.width + dxPct));
-        const nh = Math.max(15, Math.min(100 - init.y, init.height + dyPct));
+        const nw = Math.max(minSize, Math.min(100 - init.x, init.width + dxPct));
+        const nh = Math.max(minSize, Math.min(100 - init.y, init.height + dyPct));
         setCropBox({ ...init, width: nw, height: nh });
+      } else if (dragState.mode === 'sw') {
+        const maxDx = init.width - minSize;
+        const clampedDx = Math.max(-init.x, Math.min(maxDx, dxPct));
+        const nh = Math.max(minSize, Math.min(100 - init.y, init.height + dyPct));
+        setCropBox({
+          ...init,
+          x: init.x + clampedDx,
+          width: init.width - clampedDx,
+          height: nh,
+        });
+      } else if (dragState.mode === 'ne') {
+        const nw = Math.max(minSize, Math.min(100 - init.x, init.width + dxPct));
+        const maxDy = init.height - minSize;
+        const clampedDy = Math.max(-init.y, Math.min(maxDy, dyPct));
+        setCropBox({
+          ...init,
+          y: init.y + clampedDy,
+          width: nw,
+          height: init.height - clampedDy,
+        });
+      } else if (dragState.mode === 'nw') {
+        const maxDx = init.width - minSize;
+        const clampedDx = Math.max(-init.x, Math.min(maxDx, dxPct));
+        const maxDy = init.height - minSize;
+        const clampedDy = Math.max(-init.y, Math.min(maxDy, dyPct));
+        setCropBox({
+          x: init.x + clampedDx,
+          y: init.y + clampedDy,
+          width: init.width - clampedDx,
+          height: init.height - clampedDy,
+        });
       }
     };
-    const handleMouseUp = () => setDragState(null);
 
-    window.addEventListener('mousemove', handleMouseMove);
-    window.addEventListener('mouseup', handleMouseUp);
+    const handleEnd = () => setDragState(null);
+
+    window.addEventListener('mousemove', handleMove);
+    window.addEventListener('mouseup', handleEnd);
+    window.addEventListener('touchmove', handleMove, { passive: false });
+    window.addEventListener('touchend', handleEnd);
     return () => {
-      window.removeEventListener('mousemove', handleMouseMove);
-      window.removeEventListener('mouseup', handleMouseUp);
+      window.removeEventListener('mousemove', handleMove);
+      window.removeEventListener('mouseup', handleEnd);
+      window.removeEventListener('touchmove', handleMove);
+      window.removeEventListener('touchend', handleEnd);
     };
   }, [dragState]);
 
-  const executeCrop = () => {
+  const executeCrop = async () => {
     const img = imgRef.current;
-    if (!img) return;
-    const natW = img.naturalWidth || 800;
-    const natH = img.naturalHeight || 600;
+    if (!img || processingCrop) return;
+    setProcessingCrop(true);
+    try {
+      let sourceDrawable = img;
+      let natW = img.naturalWidth || 800;
+      let natH = img.naturalHeight || 600;
 
-    const sx = (cropBox.x / 100) * natW;
-    const sy = (cropBox.y / 100) * natH;
-    const sw = (cropBox.width / 100) * natW;
-    const sh = (cropBox.height / 100) * natH;
+      // Pastikan orientasi kamera HP (EXIF) terbaca tegak sebelum di-crop
+      try {
+        const blobRes = await fetch(imageSrc);
+        const blob = await blobRes.blob();
+        if (typeof createImageBitmap === 'function') {
+          const bitmap = await createImageBitmap(blob, { imageOrientation: 'from-image' });
+          sourceDrawable = bitmap;
+          natW = bitmap.width;
+          natH = bitmap.height;
+        }
+      } catch (_) {}
 
-    const maxDim = 960;
-    const scale = Math.min(1, maxDim / Math.max(sw, sh));
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(sw * scale));
-    canvas.height = Math.max(1, Math.round(sh * scale));
-    const ctx = canvas.getContext('2d');
-    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
-    onConfirmCrop(canvas.toDataURL('image/jpeg', 0.78));
+      const sx = (cropBox.x / 100) * natW;
+      const sy = (cropBox.y / 100) * natH;
+      const sw = (cropBox.width / 100) * natW;
+      const sh = (cropBox.height / 100) * natH;
+
+      // Resolusi 1400px & kualitas 0.88 agar teks kecil dari kamera HP tetap tajam terbaca
+      const maxDim = 1400;
+      const scale = Math.min(1, maxDim / Math.max(sw, sh));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(sw * scale));
+      canvas.height = Math.max(1, Math.round(sh * scale));
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(sourceDrawable, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+
+      onConfirmCrop(canvas.toDataURL('image/jpeg', 0.88));
+    } finally {
+      setProcessingCrop(false);
+    }
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/75 flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl max-w-2xl w-full p-5 shadow-2xl border border-slate-200 space-y-4">
-        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+    <div className="fixed inset-0 z-50 bg-slate-900/80 flex items-center justify-center p-2 sm:p-4">
+      <div className="bg-white rounded-2xl max-w-2xl w-full p-4 sm:p-5 shadow-2xl border border-slate-200 space-y-3">
+        <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
           <div className="flex items-center gap-2">
             <Crop className="w-4 h-4 text-[#C88A3B]" />
-            <h3 className="text-sm font-extrabold text-slate-900">
-              Potong (Crop) Area Tabel Barang pada Foto
-            </h3>
+            <div>
+              <h3 className="text-sm font-extrabold text-slate-900">
+                Potong (Crop) Area Tabel Barang
+              </h3>
+              <p className="text-[11px] text-slate-500">
+                Geser kotak dengan jari/mouse atau tarik titik sudut untuk menyesuaikan area tabel.
+              </p>
+            </div>
           </div>
-          <button type="button" onClick={onCancel} className="text-slate-400 hover:text-slate-700">
+          <button type="button" onClick={onCancel} className="p-1 text-slate-400 hover:text-slate-700">
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="relative bg-slate-950 rounded-xl overflow-hidden flex items-center justify-center max-h-[60vh] select-none">
+        <div className="relative bg-slate-950 rounded-xl overflow-hidden flex items-center justify-center max-h-[58vh] select-none touch-none">
           <div className="relative inline-block">
             <img
               ref={imgRef}
               src={imageSrc}
               alt="Preview Crop"
-              className="max-h-[58vh] w-auto block opacity-85"
+              draggable={false}
+              className="max-h-[56vh] w-auto block opacity-85 pointer-events-none"
             />
             <div
-              onMouseDown={(e) => handleMouseDown(e, 'move')}
+              onMouseDown={(e) => handleStartDrag(e, 'move')}
+              onTouchStart={(e) => handleStartDrag(e, 'move')}
               style={{
                 left: `${cropBox.x}%`,
                 top: `${cropBox.y}%`,
                 width: `${cropBox.width}%`,
                 height: `${cropBox.height}%`,
               }}
-              className="absolute border-2 border-[#D9A760] bg-white/10 shadow-[0_0_0_9999px_rgba(0,0,0,0.45)] cursor-move"
+              className="absolute border-2 border-[#D9A760] bg-white/10 shadow-[0_0_0_9999px_rgba(0,0,0,0.55)] cursor-move touch-none"
             >
+              {/* Garis bantu grid 3x3 agar mudah meluruskan tabel */}
+              <div className="absolute inset-0 grid grid-cols-3 grid-rows-3 pointer-events-none">
+                <div className="border-r border-b border-white/25" />
+                <div className="border-r border-b border-white/25" />
+                <div className="border-b border-white/25" />
+                <div className="border-r border-b border-white/25" />
+                <div className="border-r border-b border-white/25" />
+                <div className="border-b border-white/25" />
+                <div className="border-r border-white/25" />
+                <div className="border-r border-white/25" />
+                <div />
+              </div>
+
+              {/* 4 Titik Sudut Besar (Mudah ditarik di layar sentuh HP) */}
               <div
-                onMouseDown={(e) => handleMouseDown(e, 'se')}
-                className="w-4 h-4 bg-[#D9A760] border-2 border-white rounded-full absolute -right-2 -bottom-2 cursor-nwse-resize"
-              />
+                onMouseDown={(e) => handleStartDrag(e, 'nw')}
+                onTouchStart={(e) => handleStartDrag(e, 'nw')}
+                className="w-7 h-7 -left-3.5 -top-3.5 absolute flex items-center justify-center cursor-nwse-resize touch-none"
+              >
+                <span className="w-4 h-4 bg-[#D9A760] border-2 border-white rounded-full shadow" />
+              </div>
+              <div
+                onMouseDown={(e) => handleStartDrag(e, 'ne')}
+                onTouchStart={(e) => handleStartDrag(e, 'ne')}
+                className="w-7 h-7 -right-3.5 -top-3.5 absolute flex items-center justify-center cursor-nesw-resize touch-none"
+              >
+                <span className="w-4 h-4 bg-[#D9A760] border-2 border-white rounded-full shadow" />
+              </div>
+              <div
+                onMouseDown={(e) => handleStartDrag(e, 'sw')}
+                onTouchStart={(e) => handleStartDrag(e, 'sw')}
+                className="w-7 h-7 -left-3.5 -bottom-3.5 absolute flex items-center justify-center cursor-nesw-resize touch-none"
+              >
+                <span className="w-4 h-4 bg-[#D9A760] border-2 border-white rounded-full shadow" />
+              </div>
+              <div
+                onMouseDown={(e) => handleStartDrag(e, 'se')}
+                onTouchStart={(e) => handleStartDrag(e, 'se')}
+                className="w-7 h-7 -right-3.5 -bottom-3.5 absolute flex items-center justify-center cursor-nwse-resize touch-none"
+              >
+                <span className="w-4 h-4 bg-[#D9A760] border-2 border-white rounded-full shadow" />
+              </div>
             </div>
           </div>
         </div>
 
-        <div className="flex items-center justify-between text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-1">
           <button
             type="button"
             onClick={() => setCropBox({ x: 0, y: 0, width: 100, height: 100 })}
@@ -6701,10 +6828,11 @@ function ImageCropModal({ imageSrc, onCancel, onConfirmCrop }) {
             </button>
             <button
               type="button"
+              disabled={processingCrop}
               onClick={executeCrop}
-              className="px-4 py-2 rounded-xl bg-[#1C1512] text-[#FAF5ED] font-extrabold"
+              className="px-4 py-2 rounded-xl bg-[#1C1512] text-[#FAF5ED] font-extrabold disabled:opacity-50"
             >
-              Proses & Baca Foto
+              {processingCrop ? 'Memproses...' : 'Proses & Baca Foto'}
             </button>
           </div>
         </div>
