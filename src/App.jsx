@@ -294,6 +294,32 @@ function createSupabaseRestClient(baseUrl, anonKey, options = {}) {
       setStoredSession(session, 'SIGNED_IN');
       return { data: { user: json.user, session }, error: null };
     },
+    async refreshSession() {
+      const current = getStoredSession();
+      if (!current?.refresh_token) {
+        return { data: { user: null, session: null }, error: { message: 'No refresh token' } };
+      }
+      const res = await fetch(`${cleanUrl}/auth/v1/token?grant_type=refresh_token`, {
+        method: 'POST',
+        headers: { apikey: anonKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refresh_token: current.refresh_token }),
+      }).catch(() => ({ ok: false, json: async () => ({}) }));
+      const json = await res.json();
+      if (!res.ok || !json?.access_token) {
+        setStoredSession(null, 'SIGNED_OUT');
+        return {
+          data: { user: null, session: null },
+          error: { message: json?.error_description || json?.msg || 'Sesi berakhir, silakan login ulang.' },
+        };
+      }
+      const nextSession = {
+        access_token: json.access_token,
+        refresh_token: json.refresh_token || current.refresh_token,
+        user: json.user || current.user,
+      };
+      setStoredSession(nextSession, 'TOKEN_REFRESHED');
+      return { data: { user: nextSession.user, session: nextSession }, error: null };
+    },
     async signUp({ email, password, options: signUpOpts = {} }) {
       const res = await fetch(`${cleanUrl}/auth/v1/signup`, {
         method: 'POST',
@@ -413,29 +439,46 @@ function createSupabaseRestClient(baseUrl, anonKey, options = {}) {
           extraHeaders.Prefer = state.prefer.join(',');
         }
 
-        const res = await fetch(url, {
-          method: state.method,
-          headers: getHeaders(extraHeaders),
-          body: state.body !== null ? JSON.stringify(state.body) : undefined,
-        }).catch((networkErr) => ({
-          ok: false,
-          status: 0,
-          text: async () =>
-            JSON.stringify({
-              message:
-                networkErr?.message === 'Failed to fetch'
-                  ? 'Gagal terhubung ke database Supabase (Failed to fetch).'
-                  : networkErr?.message || 'Network error',
-              code: 'NETWORK_ERROR',
-            }),
-        }));
+        const runFetch = () =>
+          fetch(url, {
+            method: state.method,
+            headers: getHeaders(extraHeaders),
+            body: state.body !== null ? JSON.stringify(state.body) : undefined,
+          }).catch((networkErr) => ({
+            ok: false,
+            status: 0,
+            text: async () =>
+              JSON.stringify({
+                message:
+                  networkErr?.message === 'Failed to fetch'
+                    ? 'Gagal terhubung ke database Supabase (Failed to fetch).'
+                    : networkErr?.message || 'Network error',
+                code: 'NETWORK_ERROR',
+              }),
+          }));
 
-        const text = await res.text();
+        let res = await runFetch();
+        let text = await res.text();
         let data = null;
         try {
           data = text ? JSON.parse(text) : null;
         } catch (_) {
           data = text;
+        }
+
+        // Otomatis perbarui token jika JWT expired (HTTP 401 / PGRST301) lalu ulangi request 1x
+        const errMsgStr = String(data?.message || data?.error || '').toLowerCase();
+        if (!res.ok && (res.status === 401 || errMsgStr.includes('jwt expired'))) {
+          const refreshed = await auth.refreshSession();
+          if (!refreshed.error) {
+            res = await runFetch();
+            text = await res.text();
+            try {
+              data = text ? JSON.parse(text) : null;
+            } catch (_) {
+              data = text;
+            }
+          }
         }
 
         if (!res.ok) {
@@ -467,28 +510,46 @@ function createSupabaseRestClient(baseUrl, anonKey, options = {}) {
   };
 
   const rpc = async (fnName, params = {}) => {
-    const res = await fetch(`${cleanUrl}/rest/v1/rpc/${fnName}`, {
-      method: 'POST',
-      headers: getHeaders(),
-      body: JSON.stringify(params),
-    }).catch((networkErr) => ({
-      ok: false,
-      status: 0,
-      text: async () =>
-        JSON.stringify({
-          message:
-            networkErr?.message === 'Failed to fetch'
-              ? `Gagal memanggil RPC ${fnName} (koneksi ke Supabase terputus).`
-              : networkErr?.message || 'Network error',
-        }),
-    }));
-    const text = await res.text();
+    const runRpcFetch = () =>
+      fetch(`${cleanUrl}/rest/v1/rpc/${fnName}`, {
+        method: 'POST',
+        headers: getHeaders(),
+        body: JSON.stringify(params),
+      }).catch((networkErr) => ({
+        ok: false,
+        status: 0,
+        text: async () =>
+          JSON.stringify({
+            message:
+              networkErr?.message === 'Failed to fetch'
+                ? `Gagal memanggil RPC ${fnName} (koneksi ke Supabase terputus).`
+                : networkErr?.message || 'Network error',
+          }),
+      }));
+
+    let res = await runRpcFetch();
+    let text = await res.text();
     let data = null;
     try {
       data = text ? JSON.parse(text) : null;
     } catch (_) {
       data = text;
     }
+
+    const rpcErrStr = String(data?.message || data?.error || '').toLowerCase();
+    if (!res.ok && (res.status === 401 || rpcErrStr.includes('jwt expired'))) {
+      const refreshed = await auth.refreshSession();
+      if (!refreshed.error) {
+        res = await runRpcFetch();
+        text = await res.text();
+        try {
+          data = text ? JSON.parse(text) : null;
+        } catch (_) {
+          data = text;
+        }
+      }
+    }
+
     if (!res.ok) {
       return {
         data: null,
@@ -916,8 +977,14 @@ export default function App() {
       setAuthLoading(false);
     });
 
+    // Perbarui token Supabase otomatis setiap 45 menit agar sesi dapur tidak putus karena JWT expired
+    const refreshTimer = setInterval(() => {
+      supabase.auth.refreshSession().catch(() => {});
+    }, 45 * 60 * 1000);
+
     return () => {
       isMounted = false;
+      clearInterval(refreshTimer);
       subscription.unsubscribe();
     };
   }, [supabase]);
@@ -1128,7 +1195,14 @@ export default function App() {
       });
       setSoHistory(normalizedSO);
     } catch (err) {
-      setDataError(err.message || 'Gagal memuat data dari Supabase.');
+      const msg = String(err?.message || '');
+      if (msg.toLowerCase().includes('jwt expired')) {
+        await supabase.auth.signOut();
+        setAuthUser(null);
+        setCurrentUserProfile(null);
+        return;
+      }
+      setDataError(msg || 'Gagal memuat data dari Supabase.');
     } finally {
       setDataLoading(false);
     }
@@ -2645,15 +2719,18 @@ function ResetDataModal({ onClose, onConfirmReset }) {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!isConfirmed) return;
-    setResetting(true);
-    setErrMsg('');
+    if (!name.trim()) return;
     try {
-      await onConfirmReset({ deleteCatalogItems });
+      await onSave({
+        itemCode: itemCode.trim() || 'KTC-001',
+        name: name.trim(),
+        category,
+        stock: Number(stock || 0),
+        unit: unit.trim() || 'pcs',
+        minStock: Number(minStock || 0),
+      });
     } catch (err) {
-      setErrMsg(err.message || 'Gagal mereset data database.');
-    } finally {
-      setResetting(false);
+      window.console?.error(err);
     }
   };
 
@@ -4288,7 +4365,7 @@ Kembalikan objek JSON dengan field "items" berupa array:
 Setiap item harus memiliki field:
 - "kode": string (kode barang)
 - "nama": string (nama barang lengkap)
-- "qty": number (angka kuantitas saja, abaikan tanda centang atau coretan di samping angka; ubah pemisah ribuan titik seperti 3.000 menjadi 3000)
+- "qty": number (angka kuantitas desimal dalam format standar JSON menggunakan titik, BUKAN string. SANGAT PENTING: Di surat jalan Indonesia, tanda KOMA "," adalah pemisah DESIMAL, sedangkan tanda TITIK "." di depan 3 digit nol seperti "3.000" adalah pemisah RIBUAN. Contoh wajib: "0,5" atau "0.5" HARUS menjadi 0.5 (JANGAN 5); "1,5" HARUS menjadi 1.5; "0,25" HARUS menjadi 0.25; "3.000" menjadi 3000. Abaikan tanda centang atau coretan di samping angka)
 - "satuan": string (satuan barang, misalnya Kg, pack, Botol, Kaleng, Dus, Loyang, Loaf, Butir, PCS)
 
 Abaikan header alamat, tanggal, nomor DO, tanda tangan, dan ringkasan total di bagian bawah. Jika ada angka yang meragukan, sertakan field "catatan" singkat.`;
@@ -4310,15 +4387,29 @@ Abaikan header alamat, tanggal, nomor DO, tanda tangan, dan ringkasan total di b
       const doubtfulNotes = [];
       const unmatchedNames = [];
 
+      const parseIndonesianNumber = (val) => {
+        if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
+        const s = String(val ?? '').trim();
+        if (!s) return 0;
+        // Jika mengandung koma dan titik (mis. "1.250,5"), titik adalah ribuan & koma adalah desimal
+        if (s.includes(',') && s.includes('.')) {
+          return Number(s.replace(/\./g, '').replace(',', '.')) || 0;
+        }
+        // Jika hanya mengandung koma (mis. "0,5" atau "1,5"), koma adalah desimal
+        if (s.includes(',')) {
+          return Number(s.replace(',', '.')) || 0;
+        }
+        // Jika titik diikuti tepat 3 digit di akhir (mis. "3.000"), anggap pemisah ribuan
+        if (/^\d{1,3}(\.\d{3})+$/.test(s)) {
+          return Number(s.replace(/\./g, '')) || 0;
+        }
+        return Number(s) || 0;
+      };
+
       extracted.forEach((m, idx) => {
         const rawKode = m.kode || m.itemCode || m['KODE BARANG'] || '';
         const rawNama = m.nama || m.name || m['NAMA BARANG'] || '';
-        const rawQty =
-          Number(
-            String(m.qty ?? m['KTS.'] ?? m.kts ?? 0)
-              .replace(/\./g, '')
-              .replace(',', '.')
-          ) || Number(m.qty || 0);
+        const rawQty = parseIndonesianNumber(m.qty ?? m['KTS.'] ?? m.kts ?? 0);
         const rawSatuan = m.satuan || m.unit || m['SATUAN'] || '';
 
         const found = findBestMatchingStockItem(items, rawKode, rawNama);
@@ -7416,4 +7507,4 @@ function downloadUsageChartImage({ usageRanking, periodLabel, cutoffIso, todayIs
       triggerBlobDownload(blob, `Grafik_Pemakaian_APK_Salatiga_${todayIso}.png`);
     }
   }, 'image/png');
-                                 }
+                 }
