@@ -45,7 +45,12 @@ const HARDCODED_SUPABASE_ANON_KEY = 'sb_publishable_yRbMPRJ9dpqfdJw1TLRrtQ_vGvhm
 
 const AI_SCAN_KEY_STORAGE = 'apk_kitchen_ai_scan_key';
 
+let runtimeSharedApiKey = '';
+
 const getSavedApiKey = () => {
+  if (runtimeSharedApiKey && runtimeSharedApiKey.trim()) {
+    return runtimeSharedApiKey.trim();
+  }
   try {
     return (window.localStorage.getItem(AI_SCAN_KEY_STORAGE) || '').trim();
   } catch (_) {
@@ -54,9 +59,11 @@ const getSavedApiKey = () => {
 };
 
 const setSavedApiKey = (key) => {
+  const cleaned = (key || '').trim();
+  runtimeSharedApiKey = cleaned;
   try {
-    if (key && key.trim()) {
-      window.localStorage.setItem(AI_SCAN_KEY_STORAGE, key.trim());
+    if (cleaned) {
+      window.localStorage.setItem(AI_SCAN_KEY_STORAGE, cleaned);
     } else {
       window.localStorage.removeItem(AI_SCAN_KEY_STORAGE);
     }
@@ -67,7 +74,7 @@ async function scanImageWithGemini(dataUrl, promptText) {
   const apiKey = getSavedApiKey();
   if (!apiKey) {
     throw new Error(
-      'API Key belum diisi. Klik tombol "Isi API Key Scan" di pojok kanan atas untuk memasukkan API Key Anda sekali saja.'
+      'API Key belum diatur oleh Admin / Head Kitchen. Silakan hubungi Admin atau Head Kitchen untuk mengisi API Key Scan sekali saja.'
     );
   }
 
@@ -909,6 +916,7 @@ export default function App() {
   const [soHistory, setSoHistory] = useState([]);
   const [weeklyEvaluations, setWeeklyEvaluations] = useState([]);
   const [staffProfiles, setStaffProfiles] = useState([]);
+  const [sharedApiKey, setSharedApiKey] = useState(() => getSavedApiKey());
 
   const [dataLoading, setDataLoading] = useState(false);
   const [dataError, setDataError] = useState('');
@@ -1020,6 +1028,35 @@ export default function App() {
       }
 
       if (Array.isArray(allProfilesData)) {
+        // Sinkronkan API Key bersama dari Supabase (app_settings atau kolom/cadangan profil Admin)
+        let dbSharedKey = '';
+        try {
+          const { data: settingRow, error: settingErr } = await supabase
+            .from('app_settings')
+            .select('value')
+            .eq('key', 'gemini_scan_api_key')
+            .maybeSingle();
+          if (!settingErr && settingRow?.value) {
+            dbSharedKey = String(settingRow.value).trim();
+          }
+        } catch (_) {}
+
+        if (!dbSharedKey) {
+          const adminWithKey = allProfilesData.find(
+            (p) => p.gemini_api_key && String(p.gemini_api_key).trim()
+          );
+          if (adminWithKey) {
+            dbSharedKey = String(adminWithKey.gemini_api_key).trim();
+          }
+        }
+
+        if (dbSharedKey) {
+          setSavedApiKey(dbSharedKey);
+          setSharedApiKey(dbSharedKey);
+        } else if (getSavedApiKey()) {
+          setSharedApiKey(getSavedApiKey());
+        }
+
         setStaffProfiles(
           allProfilesData.map((p) => ({
             id: p.id,
@@ -1283,6 +1320,67 @@ export default function App() {
     Boolean(currentUserProfile.canManageAccounts) ||
     currentUserProfile.role === 'Admin' ||
     currentUserProfile.role === 'Head Kitchen';
+
+  const canManageApiKey =
+    currentUserProfile.role === 'Admin' || currentUserProfile.role === 'Head Kitchen';
+
+  const handleSaveSharedApiKey = async (newKey) => {
+    if (!canManageApiKey) {
+      showNotice('Akses Ditolak', 'Hanya Admin dan Head Kitchen yang dapat mengubah API Key.');
+      return;
+    }
+
+    const cleaned = (newKey || '').trim();
+    setSavedApiKey(cleaned);
+    setSharedApiKey(cleaned);
+
+    if (!supabase || isLocalDemoSession) {
+      showNotice(
+        'API Key Tersimpan (Lokal)',
+        'API Key disimpan di perangkat ini (Mode Simulasi Lokal).'
+      );
+      return;
+    }
+
+    let syncedToCloud = false;
+
+    // 1. Coba simpan ke tabel app_settings (lintas semua perangkat & akun)
+    const { error: settingsErr } = await supabase.from('app_settings').upsert(
+      {
+        key: 'gemini_scan_api_key',
+        value: cleaned,
+        updated_by: authUser?.id || null,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'key' }
+    );
+
+    if (!settingsErr) {
+      syncedToCloud = true;
+    } else {
+      // 2. Cadangan: coba simpan ke kolom gemini_api_key di profil Admin/Head Kitchen jika tersedia
+      const { error: profKeyErr } = await supabase
+        .from('profiles')
+        .update({ gemini_api_key: cleaned })
+        .eq('id', currentUserProfile.id);
+
+      if (!profKeyErr) {
+        syncedToCloud = true;
+      }
+    }
+
+    if (syncedToCloud) {
+      showNotice(
+        'API Key Tersimpan di Cloud (Semua Perangkat)',
+        'API Key otomatis aktif di seluruh HP, tablet, dan laptop dapur tanpa perlu diisi ulang.'
+      );
+    } else {
+      showNotice(
+        'Tersimpan di Perangkat Ini (Jalankan SQL app_settings untuk Lintas Perangkat)',
+        'Agar otomatis sinkron ke perangkat lain, jalankan perintah CREATE TABLE app_settings di SQL Editor Supabase.'
+      );
+    }
+  };
 
   const allowedMenus = currentUserProfile.allowedMenus || [
     'dashboard',
@@ -2042,14 +2140,12 @@ export default function App() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
-            <ApiKeyInlineButton
-              onSaved={() =>
-                showNotice(
-                  'API Key Tersimpan Permanen',
-                  'API Key disimpan di browser perangkat ini sehingga tidak perlu dimasukkan berulang kali.'
-                )
-              }
-            />
+            {canManageApiKey && (
+              <ApiKeyInlineButton
+                currentApiKey={sharedApiKey}
+                onSaveKey={handleSaveSharedApiKey}
+              />
+            )}
 
             <button
               type="button"
@@ -6726,18 +6822,24 @@ function ConfirmDialog({
   );
 }
 
-function ApiKeyInlineButton({ onSaved }) {
+function ApiKeyInlineButton({ currentApiKey = '', onSaveKey }) {
   const [open, setOpen] = useState(false);
-  const [hasKey, setHasKey] = useState(() => Boolean(getSavedApiKey()));
-  const [inputKey, setInputKey] = useState(() => getSavedApiKey());
+  const [inputKey, setInputKey] = useState(() => currentApiKey || getSavedApiKey());
 
-  const handleSave = (e) => {
+  useEffect(() => {
+    setInputKey(currentApiKey || getSavedApiKey());
+  }, [currentApiKey]);
+
+  const hasKey = Boolean((currentApiKey || getSavedApiKey()).trim());
+
+  const handleSave = async (e) => {
     e.preventDefault();
-    setSavedApiKey(inputKey);
-    const exists = Boolean(inputKey.trim());
-    setHasKey(exists);
     setOpen(false);
-    if (exists && onSaved) onSaved();
+    if (onSaveKey) {
+      await onSaveKey(inputKey);
+    } else {
+      setSavedApiKey(inputKey);
+    }
   };
 
   return (
@@ -6745,7 +6847,7 @@ function ApiKeyInlineButton({ onSaved }) {
       <button
         type="button"
         onClick={() => {
-          setInputKey(getSavedApiKey());
+          setInputKey(currentApiKey || getSavedApiKey());
           setOpen(true);
         }}
         className={`inline-flex items-center gap-1.5 text-xs font-bold px-3 py-2 rounded-xl border transition-colors ${
@@ -6755,7 +6857,7 @@ function ApiKeyInlineButton({ onSaved }) {
         }`}
       >
         <Sparkles className="w-3.5 h-3.5" />
-        <span>{hasKey ? 'API Key: Tersimpan' : 'Isi API Key Scan'}</span>
+        <span>{hasKey ? 'API Key: Tersimpan (Cloud)' : 'Isi API Key Scan'}</span>
       </button>
 
       {open && (
@@ -6766,7 +6868,7 @@ function ApiKeyInlineButton({ onSaved }) {
           >
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h3 className="text-sm font-extrabold text-slate-900">
-                Pengaturan API Key Scan Foto
+                Pengaturan API Key Scan Foto (Khusus Admin & Head Kitchen)
               </h3>
               <button
                 type="button"
@@ -6778,16 +6880,16 @@ function ApiKeyInlineButton({ onSaved }) {
             </div>
 
             <p className="text-slate-600 leading-relaxed">
-              Masukkan API Key <strong>Google Gemini / Vertex AI</strong> (<code>AIzaSy...</code> atau <code>AQ....</code>) maupun <strong>OpenRouter</strong> (<code>sk-or-v1-...</code>) Anda sekali saja. Key otomatis tersimpan di browser perangkat ini sehingga tidak perlu diisi ulang saat membuka web kembali.
+              Masukkan API Key <strong>Google Gemini</strong> (<code>AIzaSy...</code>) sekali saja. Key otomatis disimpan ke database Supabase sehingga <strong>seluruh HP, tablet, dan laptop dapur</strong> langsung bisa melakukan scan foto tanpa perlu mengisi ulang.
             </p>
 
             <div>
-              <label className="block font-bold text-slate-700 mb-1">API Key Gemini / Vertex AI / OpenRouter:</label>
+              <label className="block font-bold text-slate-700 mb-1">API Key Gemini:</label>
               <input
                 type="password"
                 value={inputKey}
                 onChange={(e) => setInputKey(e.target.value)}
-                placeholder="AIzaSy... / AQ.... / sk-or-v1-..."
+                placeholder="AIzaSy..."
                 className="w-full px-3.5 py-2.5 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-mono"
               />
             </div>
@@ -6804,7 +6906,7 @@ function ApiKeyInlineButton({ onSaved }) {
                 type="submit"
                 className="px-4 py-2 rounded-xl bg-[#1C1512] text-[#FAF5ED] font-extrabold"
               >
-                Simpan Permanen
+                Simpan ke Semua Perangkat
               </button>
             </div>
           </form>
@@ -7315,4 +7417,4 @@ function downloadUsageChartImage({ usageRanking, periodLabel, cutoffIso, todayIs
       triggerBlobDownload(blob, `Grafik_Pemakaian_APK_Salatiga_${todayIso}.png`);
     }
   }, 'image/png');
-            }
+          }
