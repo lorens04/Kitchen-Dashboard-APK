@@ -132,8 +132,12 @@ async function scanImageWithGemini(dataUrl, promptText) {
 
         if (res.ok) {
           const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-          const jsonMatch = rawText.match(/\{[\s\S]*\}/);
-          return JSON.parse(jsonMatch ? jsonMatch[0] : rawText.replace(/```json|```/g, '').trim());
+          const cleanedText = rawText.replace(/```json|```/gi, '').trim();
+          const parsedJson = JSON.parse(cleanedText);
+          if (Array.isArray(parsedJson)) {
+            return { items: parsedJson };
+          }
+          return parsedJson;
         }
 
         lastGeminiErr = data?.error?.message || `Gemini HTTP ${res.status} (${model})`;
@@ -4479,11 +4483,15 @@ Kembalikan objek JSON dengan struktur:
 }`;
 
       const res = await scanImageWithGemini(croppedDataUrl, prompt);
-      const extracted = Array.isArray(res?.items)
+      const extracted = Array.isArray(res)
+        ? res
+        : Array.isArray(res?.items)
         ? res.items
         : Array.isArray(res?.matchedItems)
         ? res.matchedItems
-        : [];
+        : Array.isArray(res?.barang)
+        ? res.barang
+        : Object.values(res || {}).find((v) => Array.isArray(v)) || [];
       const doNum = `DO.${date.replace(/-/g, '.')}`;
 
       const mappedRows = [];
@@ -6686,29 +6694,18 @@ function ImageCropModal({ imageSrc, onCancel, onConfirmCrop }) {
     if (!img || processingCrop) return;
     setProcessingCrop(true);
     try {
-      let sourceDrawable = img;
-      let natW = img.naturalWidth || 800;
-      let natH = img.naturalHeight || 600;
+      // Gunakan dimensi natural langsung dari elemen <img> karena browser HP modern
+      // sudah menyelaraskan orientasi EXIF <img> dengan kotak preview di layar.
+      const natW = img.naturalWidth || img.width || 800;
+      const natH = img.naturalHeight || img.height || 600;
 
-      // Pastikan orientasi kamera HP (EXIF) terbaca tegak sebelum di-crop
-      try {
-        const blobRes = await fetch(imageSrc);
-        const blob = await blobRes.blob();
-        if (typeof createImageBitmap === 'function') {
-          const bitmap = await createImageBitmap(blob, { imageOrientation: 'from-image' });
-          sourceDrawable = bitmap;
-          natW = bitmap.width;
-          natH = bitmap.height;
-        }
-      } catch (_) {}
+      const sx = Math.max(0, Math.round((cropBox.x / 100) * natW));
+      const sy = Math.max(0, Math.round((cropBox.y / 100) * natH));
+      const sw = Math.max(10, Math.round((cropBox.width / 100) * natW));
+      const sh = Math.max(10, Math.round((cropBox.height / 100) * natH));
 
-      const sx = (cropBox.x / 100) * natW;
-      const sy = (cropBox.y / 100) * natH;
-      const sw = (cropBox.width / 100) * natW;
-      const sh = (cropBox.height / 100) * natH;
-
-      // Resolusi 1400px & kualitas 0.88 agar teks kecil dari kamera HP tetap tajam terbaca
-      const maxDim = 1400;
+      // Resolusi 1600px & kualitas 0.90 agar teks kecil dari kamera HP tetap tajam terbaca
+      const maxDim = 1600;
       const scale = Math.min(1, maxDim / Math.max(sw, sh));
       const canvas = document.createElement('canvas');
       canvas.width = Math.max(1, Math.round(sw * scale));
@@ -6716,9 +6713,31 @@ function ImageCropModal({ imageSrc, onCancel, onConfirmCrop }) {
       const ctx = canvas.getContext('2d');
       ctx.fillStyle = '#FFFFFF';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(sourceDrawable, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
 
-      onConfirmCrop(canvas.toDataURL('image/jpeg', 0.88));
+      onConfirmCrop(canvas.toDataURL('image/jpeg', 0.9));
+    } finally {
+      setProcessingCrop(false);
+    }
+  };
+
+  const handleFullImageScan = () => {
+    const img = imgRef.current;
+    if (!img || processingCrop) return;
+    setProcessingCrop(true);
+    try {
+      const natW = img.naturalWidth || img.width || 800;
+      const natH = img.naturalHeight || img.height || 600;
+      const maxDim = 1600;
+      const scale = Math.min(1, maxDim / Math.max(natW, natH));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(natW * scale));
+      canvas.height = Math.max(1, Math.round(natH * scale));
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, natW, natH, 0, 0, canvas.width, canvas.height);
+      onConfirmCrop(canvas.toDataURL('image/jpeg', 0.9));
     } finally {
       setProcessingCrop(false);
     }
@@ -6813,10 +6832,11 @@ function ImageCropModal({ imageSrc, onCancel, onConfirmCrop }) {
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-1">
           <button
             type="button"
-            onClick={() => setCropBox({ x: 0, y: 0, width: 100, height: 100 })}
-            className="px-3 py-2 rounded-xl border border-slate-200 font-semibold text-slate-600 hover:bg-slate-50"
+            disabled={processingCrop}
+            onClick={handleFullImageScan}
+            className="px-3.5 py-2 rounded-xl border border-[#C88A3B] bg-amber-50 text-[#1C1512] font-extrabold hover:bg-amber-100"
           >
-            Gunakan Seluruh Foto
+            Langsung Scan Seluruh Foto
           </button>
           <div className="flex items-center gap-2">
             <button
@@ -6832,7 +6852,7 @@ function ImageCropModal({ imageSrc, onCancel, onConfirmCrop }) {
               onClick={executeCrop}
               className="px-4 py-2 rounded-xl bg-[#1C1512] text-[#FAF5ED] font-extrabold disabled:opacity-50"
             >
-              {processingCrop ? 'Memproses...' : 'Proses & Baca Foto'}
+              {processingCrop ? 'Memproses...' : 'Potong & Baca Foto'}
             </button>
           </div>
         </div>
@@ -7545,4 +7565,4 @@ function downloadUsageChartImage({ usageRanking, periodLabel, cutoffIso, todayIs
       triggerBlobDownload(blob, `Grafik_Pemakaian_APK_Salatiga_${todayIso}.png`);
     }
   }, 'image/png');
-          }
+            }
