@@ -85,12 +85,13 @@ async function scanImageWithGemini(dataUrl, promptText) {
     const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
 
     const isVertexKey = apiKey.startsWith('AQ.');
-    const geminiModels = ['gemini-3.8-flash', 'gemini-3.5-flash-lite'];
+    const geminiModels = ['gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-3.5-flash-lite'];
     let lastGeminiErr = 'Gagal memanggil Google Gemini Vision API.';
 
     for (const model of geminiModels) {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 15000);
+      // Surat jalan 2 kolom (80+ baris) membutuhkan ±20-35 detik untuk diekstrak lengkap
+      const timeoutId = setTimeout(() => controller.abort(), 55000);
 
       const endpointUrl = isVertexKey
         ? `https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:generateContent?key=${encodeURIComponent(
@@ -122,6 +123,7 @@ async function scanImageWithGemini(dataUrl, promptText) {
             ],
             generationConfig: {
               temperature: 0.1,
+              maxOutputTokens: 8192,
               responseMimeType: 'application/json',
             },
           }),
@@ -131,13 +133,37 @@ async function scanImageWithGemini(dataUrl, promptText) {
         const data = await res.json().catch(() => ({}));
 
         if (res.ok) {
-          const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+          const parts = data?.candidates?.[0]?.content?.parts || [];
+          const rawText = parts.map((p) => p?.text || '').join('\n').trim();
           const cleanedText = rawText.replace(/```json|```/gi, '').trim();
-          const parsedJson = JSON.parse(cleanedText);
-          if (Array.isArray(parsedJson)) {
-            return { items: parsedJson };
+
+          try {
+            const parsedJson = JSON.parse(cleanedText);
+            if (Array.isArray(parsedJson)) {
+              return { items: parsedJson };
+            }
+            return parsedJson;
+          } catch (_) {
+            // Pemulihan otomatis jika JSON terpotong di baris terakhir karena tabel sangat panjang
+            const objectMatches = cleanedText.match(/\{[^{}]*"kode"[^{}]*\}/g) || [];
+            if (objectMatches.length > 0) {
+              const recovered = objectMatches
+                .map((m) => {
+                  try {
+                    return JSON.parse(m);
+                  } catch {
+                    return null;
+                  }
+                })
+                .filter(Boolean);
+              if (recovered.length > 0) {
+                return { items: recovered };
+              }
+            }
+            throw new Error(
+              `Respons AI tidak berbentuk JSON valid (${cleanedText.slice(0, 120)}...)`
+            );
           }
-          return parsedJson;
         }
 
         lastGeminiErr = data?.error?.message || `Gemini HTTP ${res.status} (${model})`;
@@ -146,7 +172,7 @@ async function scanImageWithGemini(dataUrl, promptText) {
         clearTimeout(timeoutId);
         lastGeminiErr =
           err?.name === 'AbortError'
-            ? `Timeout pada ${model}, mencoba cadangan...`
+            ? `Waktu tunggu habis (55 detik) pada ${model}, mencoba model cadangan...`
             : err?.message || lastGeminiErr;
       }
     }
@@ -4466,11 +4492,11 @@ function BarangMasukPage({
     setCropRawImage(null);
     setIsScanningSurat(true);
     try {
-      const prompt = `Baca foto Surat Jalan ini dan ekstrak seluruh item barang ke dalam format JSON valid tanpa markdown tambahan.
+      const prompt = `Baca foto Surat Jalan 2 kolom ini (kolom tabel sebelah kiri DAN kolom tabel sebelah kanan) dan ekstrak seluruh item barang ke dalam format JSON valid tanpa markdown tambahan.
 Setiap item harus memiliki field:
-- "kode": string (kode barang)
+- "kode": string (kode barang, contoh: PF-POU-CHP-001, D-VGE-FFS-001)
 - "nama": string (nama barang lengkap)
-- "qty": number (angka kuantitas saja, abaikan tanda centang atau coretan di samping angka)
+- "qty": number (angka kuantitas di kolom KTS., abaikan tanda centang atau coretan di samping angka. Perhatikan titik ribuan Indonesia: "3.000" artinya 3000)
 - "satuan": string (satuan barang, misalnya Kg, pack, Botol, Kaleng, Dus, Loyang, Loaf, Butir, PCS)
 
 Abaikan header alamat, tanggal, nomor DO, tanda tangan, dan ringkasan total di bagian bawah. Jika ada angka yang meragukan, sertakan field "catatan" singkat.
@@ -4478,7 +4504,7 @@ Abaikan header alamat, tanggal, nomor DO, tanda tangan, dan ringkasan total di b
 Kembalikan objek JSON dengan struktur:
 {
   "items": [
-    { "kode": "kode barang", "nama": "nama barang lengkap", "qty": 10, "satuan": "PCS", "catatan": "opsional jika angka meragukan" }
+    { "kode": "kode barang", "nama": "nama barang lengkap", "qty": 10, "satuan": "pack" }
   ]
 }`;
 
@@ -7565,4 +7591,4 @@ function downloadUsageChartImage({ usageRanking, periodLabel, cutoffIso, todayIs
       triggerBlobDownload(blob, `Grafik_Pemakaian_APK_Salatiga_${todayIso}.png`);
     }
   }, 'image/png');
-            }
+}
