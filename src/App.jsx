@@ -1,278 +1,56 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-
-// ============================================================================
-// 0. INLINE SVG ICONS (KOMPATIBEL 100% DENGAN REACT 18 UMD & REACT 19)
-// ============================================================================
-const createSvgIcon = (renderPaths) =>
-  function SvgIcon({ className = 'w-4 h-4', ...props }) {
-    return React.createElement(
-      'svg',
-      {
-        xmlns: 'http://www.w3.org/2000/svg',
-        viewBox: '0 0 24 24',
-        fill: 'none',
-        stroke: 'currentColor',
-        strokeWidth: '2',
-        strokeLinecap: 'round',
-        strokeLinejoin: 'round',
-        className,
-        ...props,
-      },
-      renderPaths()
-    );
-  };
-
-const LayoutDashboard = createSvgIcon(() => (
-  <>
-    <rect width="7" height="9" x="3" y="3" rx="1" />
-    <rect width="7" height="5" x="14" y="3" rx="1" />
-    <rect width="7" height="9" x="14" y="12" rx="1" />
-    <rect width="7" height="5" x="3" y="16" rx="1" />
-  </>
-));
-const Package = createSvgIcon(() => (
-  <>
-    <path d="M16.5 9.4 7.55 4.24" />
-    <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
-    <polyline points="3.29 7 12 12 20.71 7" />
-    <line x1="12" x2="12" y1="22" y2="12" />
-  </>
-));
-const PackagePlus = createSvgIcon(() => (
-  <>
-    <path d="M16 16h6" />
-    <path d="M19 13v6" />
-    <path d="M21 10V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l2-1.14" />
-    <path d="m7.5 4.27 9 5.15" />
-    <polyline points="3.29 7 12 12 20.71 7" />
-    <line x1="12" x2="12" y1="22" y2="12" />
-  </>
-));
-const Utensils = createSvgIcon(() => (
-  <>
-    <path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2" />
-    <path d="M7 2v20" />
-    <path d="M21 15V2a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7" />
-  </>
-));
-const Scale = createSvgIcon(() => (
-  <>
-    <path d="m16 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z" />
-    <path d="m2 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z" />
-    <path d="M7 21h10" />
-    <path d="M12 3v18" />
-    <path d="M3 7h2c2 0 5-1 7-2 2 1 5 2 7 2h2" />
-  </>
-));
-const ClipboardCheck = createSvgIcon(() => (
-  <>
-    <rect width="8" height="4" x="8" y="2" rx="1" ry="1" />
-    <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" />
-    <path d="m9 14 2 2 4-4" />
-  </>
-));
-const Search = createSvgIcon(() => (
-  <>
-    <circle cx="11" cy="11" r="8" />
-    <path d="m21 21-4.3-4.3" />
-  </>
-));
-const Plus = createSvgIcon(() => (
-  <>
-    <path d="M5 12h14" />
-    <path d="M12 5v14" />
-  </>
-));
-const Trash2 = createSvgIcon(() => (
-  <>
-    <path d="M3 6h18" />
-    <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
-    <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
-    <line x1="10" x2="10" y1="11" y2="17" />
-    <line x1="14" x2="14" y1="11" y2="17" />
-  </>
-));
-const Edit3 = createSvgIcon(() => (
-  <>
-    <path d="M12 20h9" />
-    <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
-  </>
-));
-const X = createSvgIcon(() => (
-  <>
-    <path d="M18 6 6 18" />
-    <path d="m6 6 12 12" />
-  </>
-));
-const Check = createSvgIcon(() => <path d="M20 6 9 17l-5-5" />);
-const CheckCircle2 = createSvgIcon(() => (
-  <>
-    <circle cx="12" cy="12" r="10" />
-    <path d="m9 12 2 2 4-4" />
-  </>
-));
-const AlertTriangle = createSvgIcon(() => (
-  <>
-    <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z" />
-    <path d="M12 9v4" />
-    <path d="M12 17h.01" />
-  </>
-));
-const Calendar = createSvgIcon(() => (
-  <>
-    <rect width="18" height="18" x="3" y="4" rx="2" ry="2" />
-    <line x1="16" x2="16" y1="2" y2="6" />
-    <line x1="8" x2="8" y1="2" y2="6" />
-    <line x1="3" x2="21" y1="10" y2="10" />
-  </>
-));
-const Clock = createSvgIcon(() => (
-  <>
-    <circle cx="12" cy="12" r="10" />
-    <polyline points="12 6 12 12 16 14" />
-  </>
-));
-const Info = createSvgIcon(() => (
-  <>
-    <circle cx="12" cy="12" r="10" />
-    <path d="M12 16v-4" />
-    <path d="M12 8h.01" />
-  </>
-));
-const LogOut = createSvgIcon(() => (
-  <>
-    <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
-    <polyline points="16 17 21 12 16 7" />
-    <line x1="21" x2="9" y1="12" y2="12" />
-  </>
-));
-const UserCheck = createSvgIcon(() => (
-  <>
-    <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
-    <circle cx="9" cy="7" r="4" />
-    <polyline points="16 11 18 13 22 9" />
-  </>
-));
-const Camera = createSvgIcon(() => (
-  <>
-    <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" />
-    <circle cx="12" cy="13" r="3" />
-  </>
-));
-const Sparkles = createSvgIcon(() => (
-  <>
-    <path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z" />
-    <path d="M5 3v4" />
-    <path d="M19 17v4" />
-    <path d="M3 5h4" />
-    <path d="M17 19h4" />
-  </>
-));
-const FileSpreadsheet = createSvgIcon(() => (
-  <>
-    <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" />
-    <polyline points="14 2 14 8 20 8" />
-    <path d="M8 13h2" />
-    <path d="M8 17h2" />
-    <path d="M14 13h2" />
-    <path d="M14 17h2" />
-  </>
-));
-const Eye = createSvgIcon(() => (
-  <>
-    <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" />
-    <circle cx="12" cy="12" r="3" />
-  </>
-));
-const Crop = createSvgIcon(() => (
-  <>
-    <path d="M6 2v14a2 2 0 0 0 2 2h14" />
-    <path d="M18 22V8a2 2 0 0 0-2-2H2" />
-  </>
-));
-const ChevronDown = createSvgIcon(() => <path d="m6 9 6 6 6-6" />);
-const Lock = createSvgIcon(() => (
-  <>
-    <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
-    <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-  </>
-));
-const Coffee = createSvgIcon(() => (
-  <>
-    <path d="M17 8h1a4 4 0 1 1 0 8h-1" />
-    <path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z" />
-    <line x1="6" x2="6" y1="2" y2="4" />
-    <line x1="10" x2="10" y1="2" y2="4" />
-    <line x1="14" x2="14" y1="2" y2="4" />
-  </>
-));
-const BarChart3 = createSvgIcon(() => (
-  <>
-    <path d="M3 3v18h18" />
-    <path d="M18 17V9" />
-    <path d="M13 17V5" />
-    <path d="M8 17v-3" />
-  </>
-));
-const Download = createSvgIcon(() => (
-  <>
-    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-    <polyline points="7 10 12 15 17 10" />
-    <line x1="12" x2="12" y1="15" y2="3" />
-  </>
-));
-const UserCog = createSvgIcon(() => (
-  <>
-    <circle cx="18" cy="15" r="3" />
-    <circle cx="9" cy="7" r="4" />
-    <path d="M10 15H6a4 4 0 0 0-4 4v2" />
-    <path d="m21.7 16.4-.9-.3" />
-    <path d="m15.2 13.9-.9-.3" />
-    <path d="m16.6 18.7.3-.9" />
-    <path d="m19.1 12.2.3-.9" />
-    <path d="m19.6 18.7-.4-1" />
-    <path d="m16.8 12.3-.4-1" />
-    <path d="m14.3 16.6 1-.4" />
-    <path d="m20.7 13.8 1-.4" />
-  </>
-));
-const ShieldCheck = createSvgIcon(() => (
-  <>
-    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10" />
-    <path d="m9 12 2 2 4-4" />
-  </>
-));
-const RefreshCw = createSvgIcon(() => (
-  <>
-    <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
-    <path d="M21 3v5h-5" />
-    <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
-    <path d="M8 16H3v5" />
-  </>
-));
-const RotateCcw = createSvgIcon(() => (
-  <>
-    <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
-    <path d="M3 3v5h5" />
-  </>
-));
-const Database = createSvgIcon(() => (
-  <>
-    <ellipse cx="12" cy="5" rx="9" ry="3" />
-    <path d="M3 5V19A9 3 0 0 0 21 19V5" />
-    <path d="M3 12A9 3 0 0 0 21 12" />
-  </>
-));
+import {
+  LayoutDashboard,
+  Package,
+  PackagePlus,
+  Utensils,
+  Scale,
+  ClipboardCheck,
+  Search,
+  Plus,
+  Trash2,
+  Edit3,
+  X,
+  Check,
+  CheckCircle2,
+  AlertTriangle,
+  Calendar,
+  Clock,
+  Info,
+  LogOut,
+  UserCheck,
+  Camera,
+  Sparkles,
+  FileSpreadsheet,
+  Eye,
+  Crop,
+  ChevronDown,
+  Lock,
+  Coffee,
+  BarChart3,
+  Download,
+  UserCog,
+  ShieldCheck,
+  RefreshCw,
+  RotateCcw,
+  Database,
+} from 'lucide-react';
 
 // ============================================================================
 // 1. KONFIGURASI SUPABASE & API KEY GEMINI (TERSIMPAN DI CLOUD & BROWSER)
 // ============================================================================
+
 const HARDCODED_SUPABASE_URL = 'https://nvispglwegtipoudgsck.supabase.co';
 const HARDCODED_SUPABASE_ANON_KEY = 'sb_publishable_yRbMPRJ9dpqfdJw1TLRrtQ_vGvhmBgV';
 
 const AI_SCAN_KEY_STORAGE = 'apk_kitchen_ai_scan_key';
 
+let runtimeSharedApiKey = '';
+
 const getSavedApiKey = () => {
+  if (runtimeSharedApiKey && runtimeSharedApiKey.trim()) {
+    return runtimeSharedApiKey.trim();
+  }
   try {
     return (window.localStorage.getItem(AI_SCAN_KEY_STORAGE) || '').trim();
   } catch (_) {
@@ -281,224 +59,124 @@ const getSavedApiKey = () => {
 };
 
 const setSavedApiKey = (key) => {
+  const cleaned = (key || '').trim();
+  runtimeSharedApiKey = cleaned;
   try {
-    if (key && key.trim()) {
-      window.localStorage.setItem(AI_SCAN_KEY_STORAGE, key.trim());
+    if (cleaned) {
+      window.localStorage.setItem(AI_SCAN_KEY_STORAGE, cleaned);
     } else {
       window.localStorage.removeItem(AI_SCAN_KEY_STORAGE);
     }
   } catch (_) {}
 };
 
-function parseRobustJson(rawText) {
-  const cleaned = String(rawText || '')
-    .replace(/^```json\s*/i, '')
-    .replace(/^```\s*/i, '')
-    .replace(/```$/i, '')
-    .trim();
-
-  try {
-    return JSON.parse(cleaned);
-  } catch (_) {
-    const firstObj = cleaned.indexOf('{');
-    const lastObj = cleaned.lastIndexOf('}');
-    if (firstObj !== -1 && lastObj > firstObj) {
-      try {
-        return JSON.parse(cleaned.slice(firstObj, lastObj + 1));
-      } catch (_) {}
-    }
-    const firstArr = cleaned.indexOf('[');
-    const lastArr = cleaned.lastIndexOf(']');
-    if (firstArr !== -1 && lastArr > firstArr) {
-      try {
-        return JSON.parse(cleaned.slice(firstArr, lastArr + 1));
-      } catch (_) {}
-    }
-    // Pemulihan jika JSON terpotong di tengah baris
-    const recoveredObjects = [];
-    const objRegex = /\{[^{}]*\}/g;
-    let m;
-    while ((m = objRegex.exec(cleaned)) !== null) {
-      try {
-        recoveredObjects.push(JSON.parse(m[0]));
-      } catch (_) {}
-    }
-    if (recoveredObjects.length > 0) {
-      return { items: recoveredObjects };
-    }
-    return {};
-  }
-}
-
 async function scanImageWithGemini(dataUrl, promptText) {
   const apiKey = getSavedApiKey();
   if (!apiKey) {
     throw new Error(
-      'API Key belum diisi. Minta Admin atau Head Kitchen mengisi API Key Google Gemini (AIzaSy...) melalui tombol "Isi API Key Scan".'
+      'API Key Google Gemini belum diatur oleh Admin / Head Kitchen. Silakan hubungi Admin atau Head Kitchen untuk mengisi API Key Scan (AIzaSy...) sekali saja.'
     );
   }
 
-  const mimeMatch = String(dataUrl).match(/^data:([^;]+);base64,(.+)$/);
-  const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
-  const base64Data = mimeMatch ? mimeMatch[2] : String(dataUrl).split(',')[1] || '';
-
-  // Jalur utama: Google Gemini API (AIzaSy...)
-  if (apiKey.startsWith('AIza')) {
-    const geminiModels = ['gemini-2.5-flash', 'gemini-3.8-flash', 'gemini-3.5-flash-lite'];
-    let lastGeminiErr = 'Gagal memproses foto melalui Google Gemini API.';
-
-    for (const model of geminiModels) {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 55000);
-      try {
-        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
-          apiKey
-        )}`;
-        const response = await fetch(endpoint, {
-          method: 'POST',
-          signal: controller.signal,
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [
-              {
-                parts: [
-                  {
-                    text: `${promptText}\n\nWAJIB balas HANYA dengan objek JSON valid tanpa markdown atau teks tambahan.`,
-                  },
-                  {
-                    inlineData: {
-                      mimeType,
-                      data: base64Data,
-                    },
-                  },
-                ],
-              },
-            ],
-            generationConfig: {
-              temperature: 0.1,
-              maxOutputTokens: 8192,
-              responseMimeType: 'application/json',
-            },
-          }),
-        });
-
-        const data = await response.json().catch(() => ({}));
-        if (response.ok) {
-          const parts = data?.candidates?.[0]?.content?.parts || [];
-          const rawText = parts.map((p) => p.text || '').join('\n') || '{}';
-          return parseRobustJson(rawText);
-        }
-
-        lastGeminiErr = data?.error?.message || `Gemini HTTP ${response.status} (${model})`;
-        if (response.status === 400 || response.status === 403) {
-          break;
-        }
-      } catch (err) {
-        lastGeminiErr =
-          err.name === 'AbortError'
-            ? `Waktu tunggu habis (55 detik) pada model ${model}.`
-            : err.message || lastGeminiErr;
-      } finally {
-        clearTimeout(timeoutId);
-      }
-    }
-
-    throw new Error(lastGeminiErr);
+  if (!apiKey.startsWith('AIza')) {
+    throw new Error(
+      'Format API Key tidak valid. Aplikasi ini hanya menggunakan API Key resmi Google Gemini (berawalan AIzaSy...).'
+    );
   }
 
-  // Jalur Vertex AI Express (AQ.)
-  if (apiKey.startsWith('AQ.')) {
+  const base64Data = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+  const mimeMatch = dataUrl.match(/^data:(image\/[a-zA-Z+]+);base64,/);
+  const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+
+  const geminiModels = ['gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-3.5-flash-lite'];
+  let lastGeminiErr = 'Gagal memanggil Google Gemini Vision API.';
+
+  for (const model of geminiModels) {
     const controller = new AbortController();
+    // Surat jalan 2 kolom (80+ baris) membutuhkan ±20-35 detik untuk diekstrak lengkap
     const timeoutId = setTimeout(() => controller.abort(), 55000);
+
+    const endpointUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
+      apiKey
+    )}`;
+
     try {
-      const endpoint = `https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
-        apiKey
-      )}`;
-      const response = await fetch(endpoint, {
+      const res = await fetch(endpointUrl, {
         method: 'POST',
-        signal: controller.signal,
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           contents: [
             {
               role: 'user',
               parts: [
-                { text: `${promptText}\n\nWAJIB balas HANYA dengan objek JSON valid.` },
-                { inlineData: { mimeType, data: base64Data } },
+                { text: promptText },
+                {
+                  inlineData: {
+                    mimeType,
+                    data: base64Data,
+                  },
+                },
               ],
             },
           ],
           generationConfig: {
             temperature: 0.1,
             maxOutputTokens: 8192,
+            responseMimeType: 'application/json',
           },
         }),
       });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        throw new Error(data?.error?.message || `Vertex AI HTTP ${response.status}`);
-      }
-      const parts = data?.candidates?.[0]?.content?.parts || [];
-      const rawText = parts.map((p) => p.text || '').join('\n') || '{}';
-      return parseRobustJson(rawText);
-    } finally {
+
       clearTimeout(timeoutId);
+      const data = await res.json().catch(() => ({}));
+
+      if (res.ok) {
+        const parts = data?.candidates?.[0]?.content?.parts || [];
+        const rawText = parts.map((p) => p?.text || '').join('\n').trim();
+        const cleanedText = rawText.replace(/```json|```/gi, '').trim();
+
+        try {
+          const parsedJson = JSON.parse(cleanedText);
+          if (Array.isArray(parsedJson)) {
+            return { items: parsedJson };
+          }
+          return parsedJson;
+        } catch (_) {
+          // Pemulihan otomatis jika JSON terpotong di baris terakhir karena tabel sangat panjang
+          const objectMatches = cleanedText.match(/\{[^{}]*"kode"[^{}]*\}/g) || [];
+          if (objectMatches.length > 0) {
+            const recovered = objectMatches
+              .map((m) => {
+                try {
+                  return JSON.parse(m);
+                } catch {
+                  return null;
+                }
+              })
+              .filter(Boolean);
+            if (recovered.length > 0) {
+              return { items: recovered };
+            }
+          }
+          throw new Error(
+            `Respons AI tidak berbentuk JSON valid (${cleanedText.slice(0, 120)}...)`
+          );
+        }
+      }
+
+      lastGeminiErr = data?.error?.message || `Gemini HTTP ${res.status} (${model})`;
+      if (res.status === 400 || res.status === 403) break;
+    } catch (err) {
+      clearTimeout(timeoutId);
+      lastGeminiErr =
+        err?.name === 'AbortError'
+          ? `Waktu tunggu habis (55 detik) pada ${model}, mencoba model cadangan...`
+          : err?.message || lastGeminiErr;
     }
   }
 
-  // Jalur OpenRouter (sk-or-...) atau OpenAI (sk-...)
-  const isOpenRouter = apiKey.startsWith('sk-or-');
-  const modelsToTry = isOpenRouter
-    ? ['google/gemma-3-12b-it:free', 'google/gemma-3-27b-it:free', 'openrouter/free']
-    : ['gpt-4o-mini'];
-
-  const endpoint = isOpenRouter
-    ? 'https://openrouter.ai/api/v1/chat/completions'
-    : 'https://api.openai.com/v1/chat/completions';
-
-  let lastErrorMsg = 'Gagal memproses foto. Periksa kembali API Key Anda.';
-
-  for (const model of modelsToTry) {
-    const headers = {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
-    };
-    if (isOpenRouter) {
-      headers['HTTP-Referer'] = window.location.origin || 'https://kitchendashboardapk-niine.vercel.app';
-      headers['X-Title'] = 'Kitchen Stock APK Salatiga';
-    }
-
-    const bodyPayload = {
-      model,
-      temperature: 0.1,
-      messages: [
-        {
-          role: 'user',
-          content: [
-            { type: 'text', text: `${promptText}\n\nWAJIB balas HANYA dengan objek JSON valid.` },
-            { type: 'image_url', image_url: { url: dataUrl } },
-          ],
-        },
-      ],
-    };
-
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(bodyPayload),
-    });
-
-    const data = await response.json().catch(() => ({}));
-    if (response.ok) {
-      const rawText = data?.choices?.[0]?.message?.content || '{}';
-      return parseRobustJson(rawText);
-    }
-
-    lastErrorMsg = data?.error?.message || `HTTP ${response.status} (${model})`;
-    if (response.status === 401) break;
-  }
-
-  throw new Error(lastErrorMsg);
+  throw new Error(lastGeminiErr);
 }
 
 const getEnvVar = (key) => {
@@ -591,7 +269,16 @@ function createSupabaseRestClient(baseUrl, anonKey, options = {}) {
         method: 'POST',
         headers: { apikey: anonKey, 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password }),
-      });
+      }).catch((networkErr) => ({
+        ok: false,
+        status: 0,
+        json: async () => ({
+          error_description:
+            networkErr?.message === 'Failed to fetch'
+              ? 'Tidak dapat terhubung ke server Supabase (periksa koneksi internet atau URL/Key Supabase Anda).'
+              : networkErr?.message || 'Network error',
+        }),
+      }));
       const json = await res.json();
       if (!res.ok) {
         return {
@@ -730,7 +417,18 @@ function createSupabaseRestClient(baseUrl, anonKey, options = {}) {
           method: state.method,
           headers: getHeaders(extraHeaders),
           body: state.body !== null ? JSON.stringify(state.body) : undefined,
-        });
+        }).catch((networkErr) => ({
+          ok: false,
+          status: 0,
+          text: async () =>
+            JSON.stringify({
+              message:
+                networkErr?.message === 'Failed to fetch'
+                  ? 'Gagal terhubung ke database Supabase (Failed to fetch).'
+                  : networkErr?.message || 'Network error',
+              code: 'NETWORK_ERROR',
+            }),
+        }));
 
         const text = await res.text();
         let data = null;
@@ -773,7 +471,17 @@ function createSupabaseRestClient(baseUrl, anonKey, options = {}) {
       method: 'POST',
       headers: getHeaders(),
       body: JSON.stringify(params),
-    });
+    }).catch((networkErr) => ({
+      ok: false,
+      status: 0,
+      text: async () =>
+        JSON.stringify({
+          message:
+            networkErr?.message === 'Failed to fetch'
+              ? `Gagal memanggil RPC ${fnName} (koneksi ke Supabase terputus).`
+              : networkErr?.message || 'Network error',
+        }),
+    }));
     const text = await res.text();
     let data = null;
     try {
@@ -1053,8 +761,8 @@ function LoginPage({ supabaseClient, onLoginSuccess, onDemoLoginSuccess }) {
                 <span>Kitchen & Back-Office System</span>
               </div>
             </div>
-            <h1 className="text-2xl sm:text-3xl font-extrabold leading-tight text-white">
-              Manajemen Stok Bahan Baku Dapur
+            <h1 className="text-2xl sm:text-[26px] font-bold tracking-tight leading-[1.22] text-white">
+              MANAJEMEN STOK KITCHEN
             </h1>
             <p className="text-xs text-[#CBBBA8] leading-relaxed">
               Pencatatan stok harian, penerimaan surat jalan Kapital Logistik, laporan pemakaian akhir shift, serta evaluasi & stock opname bulanan.
@@ -1139,89 +847,126 @@ function LoginPage({ supabaseClient, onLoginSuccess, onDemoLoginSuccess }) {
 }
 
 // ============================================================================
-// 4. KOMPONEN UTAMA APLIKASI (SUPABASE AUTH + LIVE POSTGRESQL STATE)
+// 4. KOMPONEN UTAMA APLIKASI (SUPABASE LIVE DATA & AUTH)
 // ============================================================================
 export default function App() {
   const supabase = useMemo(() => {
     if (!IS_SUPABASE_CONFIGURED) return null;
-    try {
-      const cleanUrl = String(SUPABASE_URL || '').replace(/\/+$/, '');
-      const storageKey = `sb-${cleanUrl.replace(/[^a-z0-9]/gi, '')}-auth-token`;
-      window.localStorage.removeItem(storageKey);
-    } catch (_) {}
-
     return createSupabaseRestClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
       auth: {
         persistSession: false,
-        autoRefreshToken: true,
+        autoRefreshToken: false,
+        detectSessionInUrl: false,
       },
     });
   }, []);
 
-  const [authUser, setAuthUser] = useState(null);
-  const [currentUserProfile, setCurrentUserProfile] = useState(null);
-  const [isLocalDemoSession, setIsLocalDemoSession] = useState(false);
+  useEffect(() => {
+    try {
+      Object.keys(window.localStorage || {}).forEach((k) => {
+        if (k.startsWith('sb-') && k.endsWith('-auth-token')) {
+          window.localStorage.removeItem(k);
+        }
+      });
+    } catch (_) {}
+  }, []);
+
   const [authLoading, setAuthLoading] = useState(true);
-  const [cloudApiKeySynced, setCloudApiKeySynced] = useState(() => Boolean(getSavedApiKey()));
+  const [authUser, setAuthUser] = useState(null);
+  const [isLocalDemoSession, setIsLocalDemoSession] = useState(false);
+  const [currentUserProfile, setCurrentUserProfile] = useState(null);
+  const [staffProfiles, setStaffProfiles] = useState([]);
 
   const [activeTab, setActiveTab] = useState('dashboard');
-
   const [items, setItems] = useState([]);
   const [batches, setBatches] = useState([]);
   const [transactions, setTransactions] = useState([]);
-  const [soHistory, setSoHistory] = useState([]);
   const [weeklyEvaluations, setWeeklyEvaluations] = useState([]);
-  const [staffProfiles, setStaffProfiles] = useState([]);
+  const [soHistory, setSoHistory] = useState([]);
   const [dataLoading, setDataLoading] = useState(false);
   const [dataError, setDataError] = useState('');
   const [notice, setNotice] = useState(null);
+  const [cloudApiKeySynced, setCloudApiKeySynced] = useState(false);
 
   const showNotice = useCallback((title, message) => {
     setNotice({ title, message });
     setTimeout(() => {
       setNotice((prev) => (prev && prev.title === title ? null : prev));
-    }, 5500);
+    }, 5000);
   }, []);
 
+  useEffect(() => {
+    if (!supabase) {
+      setAuthLoading(false);
+      return;
+    }
+
+    let isMounted = true;
+    supabase.auth.getSession().then(({ data }) => {
+      if (!isMounted) return;
+      setAuthUser(data?.session?.user ?? null);
+      setAuthLoading(false);
+    });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!isMounted) return;
+      setAuthUser(session?.user ?? null);
+      setAuthLoading(false);
+    });
+
+    return () => {
+      isMounted = false;
+      subscription.unsubscribe();
+    };
+  }, [supabase]);
+
   const refreshAllData = useCallback(async () => {
-    if (!supabase || isLocalDemoSession) return;
+    if (!supabase || !authUser || isLocalDemoSession) return;
     setDataLoading(true);
     setDataError('');
+
     try {
       const [
-        { data: profData, error: profErr },
-        { data: itemsData, error: itemsErr },
-        { data: stockData, error: stockErr },
-        { data: batchData, error: batchErr },
-        { data: trxData, error: trxErr },
-        { data: evalData, error: evalErr },
-        { data: soSessData, error: soSessErr },
-        { data: soItemsData, error: soItemsErr },
-        { data: settingRow },
+        myProfileRes,
+        allProfilesRes,
+        itemsRes,
+        stockRes,
+        batchesRes,
+        trxRes,
+        evalRes,
+        soSessionsRes,
+        soItemsRes,
+        cloudKeyRes,
       ] = await Promise.all([
+        supabase.from('profiles').select('*').eq('id', authUser.id).maybeSingle(),
         supabase.from('profiles').select('*').order('created_at', { ascending: true }),
-        supabase.from('inventory_items').select('*').eq('is_active', true).order('name'),
+        supabase
+          .from('inventory_items')
+          .select('*')
+          .eq('is_active', true)
+          .order('name', { ascending: true }),
         supabase.from('inventory_stock').select('*'),
         supabase
           .from('batch_balances')
           .select('*')
-          .gt('remaining_qty', 0)
           .order('expiry_date', { ascending: true }),
         supabase
           .from('stock_transactions')
           .select('*')
           .order('created_at', { ascending: false })
-          .limit(400),
+          .limit(250),
         supabase
           .from('weekly_evaluations')
           .select('*')
           .order('created_at', { ascending: false })
-          .limit(200),
+          .limit(150),
         supabase
           .from('stock_opname_sessions')
           .select('*')
           .order('created_at', { ascending: false })
-          .limit(50),
+          .limit(30),
         supabase.from('stock_opname_items').select('*'),
         supabase
           .from('app_settings')
@@ -1230,222 +975,220 @@ export default function App() {
           .maybeSingle(),
       ]);
 
-      const firstErr =
-        profErr || itemsErr || stockErr || batchErr || trxErr || evalErr || soSessErr || soItemsErr;
-      if (firstErr) {
-        throw new Error(firstErr.message);
-      }
-
-      if (settingRow?.value) {
-        setSavedApiKey(settingRow.value);
+      if (!cloudKeyRes.error && cloudKeyRes.data?.value) {
+        setSavedApiKey(cloudKeyRes.data.value);
         setCloudApiKeySynced(true);
       }
 
-      const mappedProfiles = (profData || []).map((p) => ({
-        id: p.id,
-        username: p.username || (p.email || '').split('@')[0],
-        email: p.email || '',
-        name: p.full_name || 'Staf Dapur',
-        role: p.role || 'Junior Kitchen',
-        canApproveAudit:
-          Boolean(p.can_approve_audit) || ['Admin', 'Head Kitchen'].includes(p.role),
-        canManageAccounts:
-          Boolean(p.can_manage_accounts) || ['Admin', 'Head Kitchen'].includes(p.role),
-        allowedMenus: Array.isArray(p.allowed_menus)
-          ? p.allowed_menus
-          : ALL_MENU_PERMISSIONS.map((m) => m.id),
-      }));
-      setStaffProfiles(mappedProfiles);
+      if (itemsRes.error) throw new Error(itemsRes.error.message);
 
-      const stockMap = new Map(
-        (stockData || []).map((s) => [s.item_id, Number(s.current_stock || 0)])
+      const fallbackMeta = authUser.user_metadata || {};
+      const presetMatch = PRESET_STAFF_ACCOUNTS.find(
+        (p) => p.email.toLowerCase() === (authUser.email || '').toLowerCase()
       );
-      const itemMap = new Map();
-      const mappedItems = (itemsData || []).map((it) => {
-        const mapped = {
+      const rawProfile = myProfileRes.data;
+
+      const resolvedRole =
+        rawProfile?.role || fallbackMeta.role || presetMatch?.role || 'Junior Kitchen';
+      const isRolePrivileged = resolvedRole === 'Admin' || resolvedRole === 'Head Kitchen';
+
+      const resolvedProfile = {
+        id: authUser.id,
+        email: authUser.email || '',
+        name:
+          rawProfile?.full_name ||
+          fallbackMeta.full_name ||
+          presetMatch?.name ||
+          (authUser.email || '').split('@')[0],
+        role: resolvedRole,
+        canApproveAudit: Boolean(
+          rawProfile?.can_approve_audit ?? fallbackMeta.can_approve_audit ?? isRolePrivileged
+        ),
+        canManageAccounts: Boolean(
+          rawProfile?.can_manage_accounts ?? fallbackMeta.can_manage_accounts ?? isRolePrivileged
+        ),
+        allowedMenus: Array.isArray(rawProfile?.allowed_menus)
+          ? rawProfile.allowed_menus
+          : Array.isArray(fallbackMeta.allowed_menus)
+          ? fallbackMeta.allowed_menus
+          : ['dashboard', 'grafik', 'stok', 'masuk', 'pemakaian', 'evaluasi', 'opname'],
+      };
+      setCurrentUserProfile(resolvedProfile);
+
+      if (!allProfilesRes.error && Array.isArray(allProfilesRes.data)) {
+        setStaffProfiles(
+          allProfilesRes.data.map((p) => ({
+            id: p.id,
+            email: p.email || '',
+            name: p.full_name || 'Staf',
+            role: p.role || 'Junior Kitchen',
+            canApproveAudit: Boolean(p.can_approve_audit),
+            canManageAccounts: Boolean(p.can_manage_accounts),
+            allowedMenus: Array.isArray(p.allowed_menus)
+              ? p.allowed_menus
+              : ['dashboard', 'grafik', 'stok', 'masuk', 'pemakaian'],
+          }))
+        );
+      }
+
+      const stockMap = new Map();
+      (stockRes.data || []).forEach((s) => {
+        stockMap.set(s.item_id, Number(s.current_stock ?? 0));
+      });
+
+      const itemNameMap = new Map();
+      const normalizedItems = (itemsRes.data || []).map((it) => {
+        itemNameMap.set(it.id, it.name);
+        return {
           id: it.id,
           itemCode: it.item_code,
           name: it.name,
           category: it.category || 'Basah',
           unit: it.unit || 'pcs',
-          minStock: Number(it.min_stock || 0),
+          minStock: Number(it.min_stock ?? 0),
           stock: stockMap.has(it.id) ? stockMap.get(it.id) : 0,
         };
-        itemMap.set(it.id, mapped);
-        return mapped;
       });
-      setItems(mappedItems);
+      setItems(normalizedItems);
 
-      setBatches(
-        (batchData || []).map((b) => ({
-          id: b.id,
-          itemId: b.item_id,
-          itemName: itemMap.get(b.item_id)?.name || 'Barang',
-          batchCode: b.batch_code,
-          unit: b.unit || itemMap.get(b.item_id)?.unit || 'pcs',
-          receivedDate: b.received_date,
-          expiryDate: b.expiry_date,
-          initialQty: Number(b.initial_qty || 0),
-          remainingQty: Number(b.remaining_qty || 0),
-        }))
-      );
+      const normalizedBatches = (batchesRes.data || []).map((b) => ({
+        id: b.id,
+        itemId: b.item_id,
+        itemName: itemNameMap.get(b.item_id) || 'Barang',
+        batchCode: b.batch_code,
+        unit: b.unit || 'pcs',
+        receivedDate: b.received_date,
+        expiryDate: b.expiry_date,
+        initialQty: Number(b.initial_qty ?? 0),
+        remainingQty: Number(b.remaining_qty ?? 0),
+      }));
+      setBatches(normalizedBatches);
 
-      setTransactions(
-        (trxData || []).map((t) => {
-          const rawType = String(t.transaction_type || '').toUpperCase();
-          let normType = rawType;
-          if (['IN', 'MASUK', 'STOCK_IN'].includes(rawType)) normType = 'MASUK';
-          else if (['OUT', 'PEMAKAIAN', 'USAGE', 'SHIFT_USAGE'].includes(rawType))
-            normType = 'PEMAKAIAN';
+      const normalizedTrx = (trxRes.data || []).map((t) => {
+        const rawType = (t.transaction_type || '').toUpperCase();
+        let uiType = 'PENYESUAIAN';
+        if (['IN', 'MASUK', 'STOCK_IN'].includes(rawType)) uiType = 'MASUK';
+        else if (['OUT', 'PEMAKAIAN', 'USAGE', 'SHIFT_USAGE'].includes(rawType))
+          uiType = 'PEMAKAIAN';
+        else if (rawType === 'REVERSAL') uiType = 'REVERSAL';
 
-          const rawQty = Number(t.quantity || 0);
-          const signedQty =
-            normType === 'MASUK'
-              ? Math.abs(rawQty)
-              : normType === 'PEMAKAIAN'
-              ? -Math.abs(rawQty)
-              : rawQty;
+        const rawQty = Number(t.quantity ?? 0);
+        const signedQty =
+          uiType === 'MASUK'
+            ? Math.abs(rawQty)
+            : uiType === 'PEMAKAIAN'
+            ? -Math.abs(rawQty)
+            : rawQty;
 
-          return {
-            id: t.id,
-            itemId: t.item_id,
-            itemName: itemMap.get(t.item_id)?.name || 'Barang Dihapus',
-            type: normType,
-            qty: Math.abs(rawQty),
-            signedQty,
-            unit: t.unit || itemMap.get(t.item_id)?.unit || 'pcs',
-            shift: t.shift || '-',
-            batchCode: t.batch_code || '-',
-            expiryDate: t.expiry_date || null,
-            date: String(t.transaction_date || '').slice(0, 10),
-            note: t.notes || '',
-            staff: t.performed_by_name || 'Staf Dapur',
-            isReversed: Boolean(t.is_reversed),
-          };
-        })
-      );
+        return {
+          id: t.id,
+          itemId: t.item_id,
+          itemName: itemNameMap.get(t.item_id) || 'Barang',
+          type: uiType,
+          qty: Math.abs(rawQty),
+          signedQty,
+          unit: t.unit || 'pcs',
+          shift: t.shift || '',
+          batchCode: t.batch_code || '',
+          expiryDate: t.expiry_date || '',
+          date: t.transaction_date || getTodayIso(),
+          staff: t.performed_by_name || 'Staf Dapur',
+          note: t.notes || '',
+          isReversed: Boolean(t.is_reversed),
+        };
+      });
+      setTransactions(normalizedTrx);
 
-      setWeeklyEvaluations(evalData || []);
+      setWeeklyEvaluations(evalRes.data || []);
 
-      const itemsBySession = new Map();
-      (soItemsData || []).forEach((si) => {
-        const list = itemsBySession.get(si.session_id) || [];
-        const systemStock = Number(si.system_stock || 0);
-        const physicalStock = Number(si.physical_stock || 0);
-        const diff = Number(si.variance ?? physicalStock - systemStock);
+      const soItemsBySession = new Map();
+      (soItemsRes.data || []).forEach((si) => {
+        const list = soItemsBySession.get(si.session_id) || [];
         list.push({
-          itemId: si.item_id,
-          itemName: itemMap.get(si.item_id)?.name || 'Barang',
-          unit: itemMap.get(si.item_id)?.unit || 'pcs',
-          systemStock,
-          physicalStock,
-          diff,
+          itemName: itemNameMap.get(si.item_id) || 'Barang',
+          unit: '',
+          systemStock: Number(si.system_stock ?? 0),
+          physicalStock: Number(si.physical_stock ?? 0),
+          diff: Number(si.variance ?? 0),
         });
-        itemsBySession.set(si.session_id, list);
+        soItemsBySession.set(si.session_id, list);
       });
 
-      setSoHistory(
-        (soSessData || []).map((s) => {
-          const sessItems = itemsBySession.get(s.id) || [];
-          const matchedCount = sessItems.filter((x) => x.diff === 0).length;
-          return {
-            id: s.id,
-            period: s.period_label,
-            date: String(s.opname_date || '').slice(0, 10),
-            staff: s.performed_by_name || 'Admin',
-            matchedCount,
-            discrepancyCount: sessItems.length - matchedCount,
-            items: sessItems,
-          };
-        })
-      );
+      const normalizedSO = (soSessionsRes.data || []).map((sess) => {
+        const sessItems = soItemsBySession.get(sess.id) || [];
+        return {
+          id: sess.id,
+          period: sess.period_label,
+          date: sess.opname_date,
+          staff: sess.performed_by_name || 'Admin',
+          matchedCount: sessItems.filter((x) => x.diff === 0).length,
+          discrepancyCount: sessItems.filter((x) => x.diff !== 0).length,
+          items: sessItems,
+        };
+      });
+      setSoHistory(normalizedSO);
     } catch (err) {
       setDataError(err.message || 'Gagal memuat data dari Supabase.');
     } finally {
       setDataLoading(false);
     }
-  }, [supabase, isLocalDemoSession]);
+  }, [supabase, authUser, isLocalDemoSession]);
 
   useEffect(() => {
-    setAuthLoading(false);
-  }, []);
-
-  const handleLoginSuccess = async (user) => {
-    setAuthUser(user);
-    setIsLocalDemoSession(false);
-    const presetMatch = PRESET_STAFF_ACCOUNTS.find(
-      (p) => p.email.toLowerCase() === (user.email || '').toLowerCase()
-    );
-
-    let resolvedProfile = {
-      id: user.id,
-      email: user.email,
-      name: presetMatch?.name || user.user_metadata?.full_name || (user.email || '').split('@')[0],
-      role: presetMatch?.role || user.user_metadata?.role || 'Junior Kitchen',
-      canApproveAudit:
-        presetMatch?.canApproveAudit ??
-        ['Admin', 'Head Kitchen'].includes(user.user_metadata?.role),
-      canManageAccounts:
-        presetMatch?.canManageAccounts ??
-        ['Admin', 'Head Kitchen'].includes(user.user_metadata?.role),
-      allowedMenus: presetMatch?.allowedMenus || ALL_MENU_PERMISSIONS.map((m) => m.id),
-    };
-
-    if (supabase) {
-      const { data: prof } = await supabase
-        .from('profiles')
-        .select('*')
-        .eq('id', user.id)
-        .maybeSingle();
-      if (prof) {
-        resolvedProfile = {
-          id: prof.id,
-          email: prof.email || user.email,
-          name: prof.full_name || resolvedProfile.name,
-          role: prof.role || resolvedProfile.role,
-          canApproveAudit:
-            Boolean(prof.can_approve_audit) || ['Admin', 'Head Kitchen'].includes(prof.role),
-          canManageAccounts:
-            Boolean(prof.can_manage_accounts) || ['Admin', 'Head Kitchen'].includes(prof.role),
-          allowedMenus: Array.isArray(prof.allowed_menus)
-            ? prof.allowed_menus
-            : resolvedProfile.allowedMenus,
-        };
-      }
+    if (authUser && !isLocalDemoSession) {
+      refreshAllData();
+    } else if (!authUser && !isLocalDemoSession) {
+      setCurrentUserProfile(null);
     }
+  }, [authUser, isLocalDemoSession, refreshAllData]);
 
-    setCurrentUserProfile(resolvedProfile);
-    setActiveTab('dashboard');
-    await refreshAllData();
-  };
-
-  const handleDemoLoginSuccess = (staffAccount) => {
-    setIsLocalDemoSession(true);
-    setAuthUser({ id: staffAccount.id, email: staffAccount.email });
-    setCurrentUserProfile(staffAccount);
-    setStaffProfiles(PRESET_STAFF_ACCOUNTS);
-    setItems(
-      APK_SALATIGA_SEED_CATALOG.slice(0, 12).map((it, idx) => ({
-        id: `demo-${idx + 1}`,
-        itemCode: it.itemCode,
-        name: it.name,
-        category: it.category,
-        unit: it.unit,
-        minStock: it.minStock,
-        stock: it.minStock + 10,
-      }))
-    );
-    setBatches([]);
-    setTransactions([]);
-    setWeeklyEvaluations([]);
-    setSoHistory([]);
-    setActiveTab('dashboard');
-  };
+  const handleEnterLocalDemo = useCallback(
+    (staffAcc) => {
+      setIsLocalDemoSession(true);
+      setAuthUser({ id: staffAcc.id, email: staffAcc.email });
+      setCurrentUserProfile({
+        id: staffAcc.id,
+        email: staffAcc.email,
+        name: staffAcc.name,
+        role: staffAcc.role,
+        canApproveAudit: Boolean(staffAcc.canApproveAudit),
+        canManageAccounts: Boolean(staffAcc.canManageAccounts),
+        allowedMenus: staffAcc.allowedMenus || [
+          'dashboard',
+          'grafik',
+          'stok',
+          'masuk',
+          'pemakaian',
+          'evaluasi',
+          'opname',
+        ],
+      });
+      setItems(
+        APK_SALATIGA_SEED_CATALOG.map((it, idx) => ({
+          id: `demo-${idx + 1}`,
+          itemCode: it.itemCode,
+          name: it.name,
+          category: it.category,
+          unit: it.unit,
+          minStock: it.minStock,
+          stock: 20,
+        }))
+      );
+      showNotice(
+        'Mode Simulasi Aktif',
+        `Anda masuk sebagai ${staffAcc.name} (${staffAcc.role}) dengan data simulasi lokal.`
+      );
+    },
+    [showNotice]
+  );
 
   if (authLoading) {
     return (
-      <div className="min-h-screen bg-[#150F0C] text-[#FAF5ED] flex items-center justify-center text-xs font-bold">
-        Memuat sistem Kitchen Stock...
+      <div className="min-h-screen bg-[#1C1512] text-[#FAF5ED] flex items-center justify-center p-4">
+        <div className="text-center space-y-3">
+          <ApkLogoMark />
+          <p className="text-xs text-[#C5B4A2]">Menghubungkan ke sistem inventaris dapur...</p>
+        </div>
       </div>
     );
   }
@@ -1454,60 +1197,91 @@ export default function App() {
     return (
       <LoginPage
         supabaseClient={supabase}
-        onLoginSuccess={handleLoginSuccess}
-        onDemoLoginSuccess={handleDemoLoginSuccess}
+        onLoginSuccess={(user) => {
+          setIsLocalDemoSession(false);
+          setAuthUser(user);
+        }}
+        onDemoLoginSuccess={handleEnterLocalDemo}
       />
     );
   }
 
   const canApproveAudit =
-    Boolean(currentUserProfile.canApproveAudit) ||
-    ['Admin', 'Head Kitchen'].includes(currentUserProfile.role);
-  const canManageAccounts =
-    Boolean(currentUserProfile.canManageAccounts) ||
-    ['Admin', 'Head Kitchen'].includes(currentUserProfile.role);
-  const canEditDirectStock = ['Admin', 'Head Kitchen'].includes(currentUserProfile.role);
+    currentUserProfile.role === 'Admin' ||
+    currentUserProfile.role === 'Head Kitchen' ||
+    Boolean(currentUserProfile.canApproveAudit);
 
-  const allowedMenuIds = currentUserProfile.allowedMenus || ALL_MENU_PERMISSIONS.map((m) => m.id);
-  const navMenus = [
+  const canManageAccounts =
+    currentUserProfile.role === 'Admin' ||
+    currentUserProfile.role === 'Head Kitchen' ||
+    Boolean(currentUserProfile.canManageAccounts);
+
+  const canEditDirectStock =
+    currentUserProfile.role === 'Admin' || currentUserProfile.role === 'Head Kitchen';
+
+  const allowedMenuIds = currentUserProfile.allowedMenus || [
+    'dashboard',
+    'grafik',
+    'stok',
+    'masuk',
+    'pemakaian',
+    'evaluasi',
+    'opname',
+  ];
+
+  const baseNavMenus = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'grafik', label: 'Grafik Pemakaian', icon: BarChart3 },
     { id: 'stok', label: 'Daftar Stok', icon: Package },
     { id: 'masuk', label: 'Barang Masuk', icon: PackagePlus },
     { id: 'pemakaian', label: 'Pemakaian Shift', icon: Utensils },
-    { id: 'evaluasi', label: 'Evaluasi Mingguan', icon: Scale, readOnlyTag: !canApproveAudit },
-    { id: 'opname', label: 'Stock Opname', icon: ClipboardCheck, readOnlyTag: !canApproveAudit },
-    ...(canManageAccounts ? [{ id: 'akun', label: 'Setting Akun', icon: UserCog }] : []),
-  ].filter((m) => m.id === 'akun' || allowedMenuIds.includes(m.id));
+    {
+      id: 'evaluasi',
+      label: 'Evaluasi Mingguan',
+      icon: Scale,
+      readOnlyTag: !canApproveAudit,
+    },
+    {
+      id: 'opname',
+      label: 'Stock Opname',
+      icon: ClipboardCheck,
+      readOnlyTag: !canApproveAudit,
+    },
+  ].filter((m) => allowedMenuIds.includes(m.id));
 
-  const handleSaveSharedApiKey = async (rawKey) => {
-    const cleanKey = (rawKey || '').trim();
-    setSavedApiKey(cleanKey);
+  const navMenus = canManageAccounts
+    ? [...baseNavMenus, { id: 'akun', label: 'Setting Akun', icon: UserCog }]
+    : baseNavMenus;
+
+  const handleSaveSharedApiKey = async (newKey) => {
+    const trimmed = String(newKey || '').trim();
+    setSavedApiKey(trimmed);
+
     if (!supabase || isLocalDemoSession) {
-      setCloudApiKeySynced(Boolean(cleanKey));
+      setCloudApiKeySynced(Boolean(trimmed));
       showNotice(
-        cleanKey ? 'API Key Disimpan' : 'API Key Dihapus',
-        cleanKey
+        trimmed ? 'API Key Tersimpan' : 'API Key Dihapus',
+        trimmed
           ? 'API Key tersimpan di browser perangkat ini.'
-          : 'API Key dihapus dari perangkat ini.'
+          : 'API Key dihapus dari browser.'
       );
       return;
     }
 
-    if (cleanKey) {
+    if (trimmed) {
       const { error } = await supabase.from('app_settings').upsert(
         {
           key: 'gemini_api_key',
-          value: cleanKey,
-          updated_by: authUser.id,
+          value: trimmed,
+          updated_by: authUser?.id || null,
           updated_at: new Date().toISOString(),
         },
         { onConflict: 'key' }
       );
       if (error) {
         showNotice(
-          'Tersimpan di Browser',
-          `Key disimpan lokal, namun sinkron cloud gagal: ${error.message}`
+          'Tersimpan di Perangkat Ini',
+          `Key disimpan lokal, namun gagal sinkron ke tabel app_settings: ${error.message}`
         );
         return;
       }
@@ -4577,30 +4351,30 @@ Abaikan header alamat, tanggal, nomor DO, tanda tangan, dan ringkasan total di b
 
       if (mappedRows.length > 0) {
         setRows(mappedRows);
-        const noteSuffix =
-          doubtfulNotes.length > 0 ? ` | Catatan scan: ${doubtfulNotes.join('; ')}` : '';
-        setNote(`Surat Jalan Kapital Logistik${noteSuffix}`);
-        const unmatchedHint =
+        const extraUnmatched =
           unmatchedNames.length > 0
-            ? ` (${unmatchedNames.length} item di surat belum ada di Daftar Stok)`
+            ? ` • ${unmatchedNames.length} item belum ada di Daftar Stok (${unmatchedNames.slice(0, 3).join(', ')})`
             : '';
-        showNotice(
-          'Surat Kapitalan Terbaca',
-          `${mappedRows.length} barang unik yang cocok dengan Daftar Stok otomatis diisikan ke form${unmatchedHint}.${
-            doubtfulNotes.length > 0 ? ' Periksa catatan angka meragukan di keterangan.' : ''
-          }`
+        setNote(
+          doubtfulNotes.length > 0
+            ? `Surat Jalan (${doNum}) • Cek catatan: ${doubtfulNotes.join('; ')}`
+            : `Penerimaan Surat Jalan (${doNum})`
         );
-      } else if (unmatchedNames.length > 0) {
         showNotice(
-          'Barang di Surat Belum Ada di Daftar Stok',
-          `Terbaca ${unmatchedNames.length} item (${unmatchedNames
-            .slice(0, 4)
-            .join(', ')}...), namun belum ada yang cocok di menu Daftar Stok.`
+          'Surat Jalan Terbaca',
+          doubtfulNotes.length > 0
+            ? `${mappedRows.length} barang unik terisi otomatis${extraUnmatched}. Perhatian angka meragukan: ${doubtfulNotes.join('; ')}`
+            : `${mappedRows.length} barang unik yang cocok dengan Daftar Stok otomatis diisikan ke form${extraUnmatched}.`
+        );
+      } else if (extracted.length > 0) {
+        showNotice(
+          `${extracted.length} Barang Terbaca, Tapi Belum Ada di Daftar Stok`,
+          `Item terbaca di foto: ${unmatchedNames.slice(0, 4).join(', ')}. Pastikan nama/kode barang sudah didaftarkan di menu Daftar Stok.`
         );
       } else {
         showNotice(
           'Tidak Ada Barang Terbaca',
-          'Pastikan area tabel surat jalan terlihat jelas atau gunakan tombol "Langsung Scan Seluruh Foto".'
+          'Pastikan area tabel surat jalan masuk ke dalam kotak crop dan tulisan terlihat jelas.'
         );
       }
     } catch (err) {
@@ -6588,7 +6362,6 @@ function ImageCropModal({ imageSrc, onCancel, onConfirmCrop }) {
         const maxDy = init.height - minSize;
         const clampedDy = Math.max(-init.y, Math.min(maxDy, dyPct));
         setCropBox({
-          ...init,
           x: init.x + clampedDx,
           y: init.y + clampedDy,
           width: init.width - clampedDx,
@@ -6612,9 +6385,11 @@ function ImageCropModal({ imageSrc, onCancel, onConfirmCrop }) {
 
   const renderUpscaledScanCanvas = (img, sx, sy, sw, sh) => {
     const longestSide = Math.max(sw, sh);
-    // Upscale otomatis jika hasil crop di HP kecil (< 1800px), atau pertahankan ketajaman hingga 2200px
+    // Upscale otomatis jika hasil crop di HP kecil (< 1800px), hingga maks 2200px dengan kontras tajam
     const targetLongest =
-      longestSide < 1800 ? Math.min(2200, Math.max(1600, longestSide * 2)) : Math.min(2200, longestSide);
+      longestSide < 1800
+        ? Math.min(2200, Math.max(1600, longestSide * 2))
+        : Math.min(2200, longestSide);
     const scale = targetLongest / Math.max(1, longestSide);
 
     const canvas = document.createElement('canvas');
@@ -6625,7 +6400,6 @@ function ImageCropModal({ imageSrc, onCancel, onConfirmCrop }) {
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
-    // Tingkatkan kontras & kecerahan teks kecil dari kamera HP agar terbaca tajam oleh Gemini
     if ('filter' in ctx) {
       ctx.filter = 'contrast(1.18) brightness(1.03)';
     }
@@ -7642,4 +7416,4 @@ function downloadUsageChartImage({ usageRanking, periodLabel, cutoffIso, todayIs
       triggerBlobDownload(blob, `Grafik_Pemakaian_APK_Salatiga_${todayIso}.png`);
     }
   }, 'image/png');
-   }
+                                 }
