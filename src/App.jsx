@@ -78,7 +78,7 @@ async function scanImageWithGemini(dataUrl, promptText) {
     const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
 
     const isVertexKey = apiKey.startsWith('AQ.');
-    const geminiModels = ['gemini-2.5-flash', 'gemini-3.8-flash', 'gemini-2.5-flash-lite'];
+    const geminiModels = ['gemini-3.8-flash', 'gemini-3.5-flash-lite'];
     let lastGeminiErr = 'Gagal memanggil Google Gemini Vision API.';
 
     for (const model of geminiModels) {
@@ -7315,4 +7315,4 @@ function downloadUsageChartImage({ usageRanking, periodLabel, cutoffIso, todayIs
       triggerBlobDownload(blob, `Grafik_Pemakaian_APK_Salatiga_${todayIso}.png`);
     }
   }, 'image/png');
-                                                       }
+            }
