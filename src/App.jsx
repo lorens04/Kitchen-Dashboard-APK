@@ -93,7 +93,6 @@ async function scanImageWithGemini(dataUrl, promptText) {
 
   for (const model of geminiModels) {
     const controller = new AbortController();
-    // Surat jalan 2 kolom (80+ baris) membutuhkan ±20-35 detik untuk diekstrak lengkap
     const timeoutId = setTimeout(() => controller.abort(), 55000);
 
     const endpointUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
@@ -143,7 +142,6 @@ async function scanImageWithGemini(dataUrl, promptText) {
           }
           return parsedJson;
         } catch (_) {
-          // Pemulihan otomatis jika JSON terpotong di baris terakhir karena tabel sangat panjang
           const objectMatches = cleanedText.match(/\{[^{}]*"kode"[^{}]*\}/g) || [];
           if (objectMatches.length > 0) {
             const recovered = objectMatches
@@ -320,6 +318,24 @@ function createSupabaseRestClient(baseUrl, anonKey, options = {}) {
       setStoredSession(nextSession, 'TOKEN_REFRESHED');
       return { data: { user: nextSession.user, session: nextSession }, error: null };
     },
+    async updateUser({ password }) {
+      const res = await fetch(`${cleanUrl}/auth/v1/user`, {
+        method: 'PUT',
+        headers: getHeaders(),
+        body: JSON.stringify({ password }),
+      }).catch((networkErr) => ({
+        ok: false,
+        json: async () => ({ message: networkErr?.message || 'Network error' }),
+      }));
+      const json = await res.json();
+      if (!res.ok) {
+        return {
+          data: { user: null },
+          error: { message: json?.msg || json?.message || 'Gagal memperbarui password akun.' },
+        };
+      }
+      return { data: { user: json }, error: null };
+    },
     async signUp({ email, password, options: signUpOpts = {} }) {
       const res = await fetch(`${cleanUrl}/auth/v1/signup`, {
         method: 'POST',
@@ -409,10 +425,6 @@ function createSupabaseRestClient(baseUrl, anonKey, options = {}) {
         state.filters.push(`${encodeURIComponent(col)}=neq.${encodeURIComponent(val)}`);
         return builder;
       },
-      not(col, op, val) {
-        state.filters.push(`${encodeURIComponent(col)}=not.${op}.${encodeURIComponent(val)}`);
-        return builder;
-      },
       in(col, vals) {
         const list = (vals || []).map((v) => `"${String(v).replace(/"/g, '\\"')}"`).join(',');
         state.filters.push(`${encodeURIComponent(col)}=in.(${encodeURIComponent(list)})`);
@@ -474,7 +486,6 @@ function createSupabaseRestClient(baseUrl, anonKey, options = {}) {
           data = text;
         }
 
-        // Otomatis perbarui token jika JWT expired (HTTP 401 / PGRST301) lalu ulangi request 1x
         const errMsgStr = String(data?.message || data?.error || '').toLowerCase();
         if (!res.ok && (res.status === 401 || errMsgStr.includes('jwt expired'))) {
           const refreshed = await auth.refreshSession();
@@ -985,7 +996,6 @@ export default function App() {
       setAuthLoading(false);
     });
 
-    // Perbarui token Supabase otomatis setiap 45 menit agar sesi dapur tidak putus karena JWT expired
     const refreshTimer = setInterval(() => {
       supabase.auth.refreshSession().catch(() => {});
     }, 45 * 60 * 1000);
@@ -1481,7 +1491,10 @@ export default function App() {
     const oldItem = items.find((i) => i.id === updated.id);
     const newStockVal = Number(updated.stock ?? oldItem?.stock ?? 0);
     const stockChanged =
-      canEditDirectStock && oldItem && !Number.isNaN(newStockVal) && newStockVal !== Number(oldItem.stock);
+      canEditDirectStock &&
+      oldItem &&
+      !Number.isNaN(newStockVal) &&
+      newStockVal !== Number(oldItem.stock);
 
     if (!supabase || isLocalDemoSession) {
       setItems((prev) =>
@@ -1612,7 +1625,9 @@ export default function App() {
           const sum = entries
             .filter((e) => e.itemId === it.id)
             .reduce((s, e) => s + Number(e.qty || 0), 0);
-          return sum > 0 ? { ...it, stock: Math.max(0, Number(it.stock || 0) - sum) } : it;
+          return sum > 0
+            ? { ...it, stock: Number((Number(it.stock || 0) - sum).toFixed(3)) }
+            : it;
         })
       );
       showNotice(`Pemakaian Shift ${shift} Tersimpan`, `${entries.length} item dicatat.`);
@@ -1685,9 +1700,19 @@ export default function App() {
   };
 
   const handleUpdateUserProfile = async (updated) => {
+    const cleanNewPassword = String(updated.newPassword || '').trim();
+    if (cleanNewPassword && cleanNewPassword.length < 6) {
+      throw new Error('Password baru minimal harus 6 karakter.');
+    }
+
     if (!supabase || isLocalDemoSession) {
       setStaffProfiles((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
-      showNotice('Hak Akses Diperbarui', `Perubahan untuk ${updated.name} disimpan.`);
+      showNotice(
+        'Hak Akses Diperbarui',
+        cleanNewPassword
+          ? `Perubahan & password baru untuk ${updated.name} disimpan.`
+          : `Perubahan untuk ${updated.name} disimpan.`
+      );
       return;
     }
 
@@ -1704,8 +1729,35 @@ export default function App() {
       .eq('id', updated.id);
 
     if (error) throw new Error(error.message);
+
+    if (cleanNewPassword) {
+      if (updated.id === authUser?.id) {
+        const { error: selfPwdErr } = await supabase.auth.updateUser({
+          password: cleanNewPassword,
+        });
+        if (selfPwdErr) {
+          throw new Error(`Profil disimpan, namun gagal mengubah password: ${selfPwdErr.message}`);
+        }
+      } else {
+        const { error: adminPwdErr } = await supabase.rpc('admin_update_user_password', {
+          p_target_user_id: updated.id,
+          p_new_password: cleanNewPassword,
+        });
+        if (adminPwdErr) {
+          throw new Error(
+            `Profil disimpan, namun gagal mengubah password staf (${adminPwdErr.message}). Pastikan fungsi RPC admin_update_user_password sudah dijalankan di SQL Editor Supabase.`
+          );
+        }
+      }
+    }
+
     await refreshAllData();
-    showNotice('Hak Akses Diperbarui', `Perubahan hak akses ${updated.name} berhasil disimpan.`);
+    showNotice(
+      'Akun & Hak Akses Diperbarui',
+      cleanNewPassword
+        ? `Hak akses dan password baru untuk ${updated.name} berhasil diperbarui.`
+        : `Perubahan hak akses ${updated.name} berhasil disimpan.`
+    );
   };
 
   const handleDeleteUserProfile = async (id) => {
@@ -1735,27 +1787,17 @@ export default function App() {
       return;
     }
 
-    // 1. Coba jalankan via RPC resmi di Supabase
-    const { error: rpcError } = await supabase.rpc('reset_kitchen_trial_data', {
+    const { error } = await supabase.rpc('reset_kitchen_trial_data', {
       p_delete_items: Boolean(deleteCatalogItems),
     });
 
-    // 2. Jika fungsi RPC belum dibuat di SQL Editor, lakukan pembersihan langsung per tabel sebagai cadangan
-    if (rpcError) {
+    if (error) {
       const dummyId = '00000000-0000-0000-0000-000000000000';
-      const delSteps = [
-        supabase.from('stock_opname_items').delete().neq('id', dummyId),
-        supabase.from('stock_opname_sessions').delete().neq('id', dummyId),
-        supabase.from('weekly_evaluations').delete().neq('id', dummyId),
-        supabase.from('stock_transactions').delete().neq('id', dummyId),
-        supabase.from('batch_balances').delete().neq('id', dummyId),
-      ];
-
-      const stepResults = await Promise.all(delSteps);
-      const firstErr = stepResults.find((r) => r.error)?.error;
-      if (firstErr) {
-        throw new Error(rpcError.message || firstErr.message);
-      }
+      await supabase.from('stock_opname_items').delete().neq('id', dummyId);
+      await supabase.from('stock_opname_sessions').delete().neq('id', dummyId);
+      await supabase.from('weekly_evaluations').delete().neq('id', dummyId);
+      await supabase.from('stock_transactions').delete().neq('id', dummyId);
+      await supabase.from('batch_balances').delete().neq('id', dummyId);
 
       if (deleteCatalogItems) {
         await supabase.from('inventory_stock').delete().neq('item_id', dummyId);
@@ -1777,8 +1819,8 @@ export default function App() {
     showNotice(
       'Reset Data Selesai',
       deleteCatalogItems
-        ? 'Seluruh riwayat transaksi dan daftar stok barang berhasil dihapus.'
-        : 'Seluruh riwayat transaksi dibersihkan dan saldo stok direset ke 0.'
+        ? 'Seluruh transaksi percobaan dan daftar katalog barang telah dikosongkan.'
+        : 'Seluruh transaksi percobaan dibersihkan dan saldo stok direset menjadi 0.'
     );
   };
 
@@ -1790,7 +1832,7 @@ export default function App() {
       setItems((prev) =>
         prev.map((it) =>
           it.id === trx.itemId
-            ? { ...it, stock: Math.max(0, Number(it.stock) - Number(trx.signedQty)) }
+            ? { ...it, stock: Number((Number(it.stock) - Number(trx.signedQty)).toFixed(3)) }
             : it
         )
       );
@@ -1988,8 +2030,8 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#FAF6F0] text-[#1C1512] flex flex-col lg:flex-row">
-      <aside className="lg:w-64 bg-[#1C1512] text-[#FAF5ED] flex flex-col justify-between shrink-0 border-b lg:border-b-0 lg:border-r border-[#33261F]">
-        <div className="p-5 space-y-6">
+      <aside className="lg:w-64 lg:sticky lg:top-0 lg:h-screen bg-[#1C1512] text-[#FAF5ED] flex flex-col justify-between shrink-0 border-b lg:border-b-0 lg:border-r border-[#33261F] z-20">
+        <div className="p-5 space-y-6 lg:flex-1 lg:overflow-y-auto">
           <div className="flex items-center justify-between lg:block">
             <ApkLogoMark compact />
             <p className="text-[11px] text-[#B8A592] mt-1.5 hidden lg:block">
@@ -2033,7 +2075,7 @@ export default function App() {
           </nav>
         </div>
 
-        <div className="p-4 border-t border-[#33261F] bg-[#16100E] flex lg:flex-col items-center lg:items-stretch justify-between gap-3">
+        <div className="p-4 border-t border-[#33261F] bg-[#16100E] shrink-0 flex lg:flex-col items-center lg:items-stretch justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-xl bg-[#C88A3B]/20 border border-[#C88A3B]/40 flex items-center justify-center text-[#D9A760] shrink-0">
               <UserCheck className="w-4 h-4" />
@@ -2336,7 +2378,7 @@ function SettingAkunPage({
             Kelola Akun Staf & Pembagian Hak Akses Menu
           </h3>
           <p className="text-[11px] text-[#CBBBA8]">
-            Daftarkan akun email & password staf baru ke Supabase Authentication, atur menu yang boleh diakses, serta hak konfirmasi evaluasi & stock opname.
+            Daftarkan akun email & password staf baru ke Supabase Authentication, ubah password akun, atur menu yang boleh diakses, serta hak konfirmasi evaluasi & stock opname.
           </p>
         </div>
         <span className="px-3.5 py-2 rounded-xl bg-[#2E221B] border border-[#4A382D] text-[#D9A760] font-extrabold self-start sm:self-auto">
@@ -2532,7 +2574,7 @@ function SettingAkunPage({
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-amber-50 text-amber-800 font-bold"
                         >
                           <Edit3 className="w-3.5 h-3.5" />
-                          <span>Atur Akses</span>
+                          <span>Atur Akses / Password</span>
                         </button>
                         {!isSelf && (
                           <button
@@ -2628,10 +2670,14 @@ function SettingAkunPage({
 function EditAccountAccessModal({ account, onClose, onSave }) {
   const [name, setName] = useState(account.name);
   const [role, setRole] = useState(account.role);
+  const [newPassword, setNewPassword] = useState('');
+  const [showPwd, setShowPwd] = useState(false);
   const [allowedMenus, setAllowedMenus] = useState(
     account.allowedMenus || ALL_MENU_PERMISSIONS.map((m) => m.id)
   );
   const [canApproveAudit, setCanApproveAudit] = useState(Boolean(account.canApproveAudit));
+  const [saving, setSaving] = useState(false);
+  const [errMsg, setErrMsg] = useState('');
 
   const toggleMenu = (menuId) => {
     if (allowedMenus.includes(menuId)) {
@@ -2642,16 +2688,30 @@ function EditAccountAccessModal({ account, onClose, onSave }) {
     }
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
+    setErrMsg('');
     if (!name.trim()) return;
-    onSave({
-      ...account,
-      name: name.trim(),
-      role: role.trim() || account.role,
-      canApproveAudit,
-      allowedMenus,
-    });
+    if (newPassword.trim() && newPassword.trim().length < 6) {
+      setErrMsg('Password baru minimal harus 6 karakter.');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      await onSave({
+        ...account,
+        name: name.trim(),
+        role: role.trim() || account.role,
+        canApproveAudit,
+        allowedMenus,
+        newPassword: newPassword.trim(),
+      });
+    } catch (err) {
+      setErrMsg(err.message || 'Gagal menyimpan perubahan akun.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -2661,9 +2721,12 @@ function EditAccountAccessModal({ account, onClose, onSave }) {
         className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl border border-slate-200 space-y-4 text-xs"
       >
         <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-          <h3 className="text-sm font-extrabold text-slate-900">
-            Atur Hak Akses — {account.name}
-          </h3>
+          <div>
+            <h3 className="text-sm font-extrabold text-slate-900">
+              Atur Hak Akses & Password — {account.name}
+            </h3>
+            <p className="text-[11px] text-slate-500">{account.email}</p>
+          </div>
           <button type="button" onClick={onClose} className="text-slate-400 hover:text-slate-700">
             <X className="w-5 h-5" />
           </button>
@@ -2695,6 +2758,34 @@ function EditAccountAccessModal({ account, onClose, onSave }) {
               <option value="Cook Helper">Cook Helper</option>
             </select>
           </div>
+        </div>
+
+        <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200 space-y-1.5">
+          <label className="block font-extrabold text-[#1C1512]">
+            Ubah PIN / Password Baru (Opsional)
+          </label>
+          <div className="relative">
+            <input
+              type={showPwd ? 'text' : 'password'}
+              value={newPassword}
+              onChange={(e) => {
+                setNewPassword(e.target.value);
+                setErrMsg('');
+              }}
+              placeholder="Kosongkan jika tidak ingin mengganti password (min. 6 karakter)"
+              className="w-full px-3 py-2 pr-16 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-bold focus:outline-none focus:ring-2 focus:ring-[#C88A3B]"
+            />
+            <button
+              type="button"
+              onClick={() => setShowPwd((v) => !v)}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] font-bold text-[#9A6B2F] hover:underline"
+            >
+              {showPwd ? 'Sembunyikan' : 'Lihat'}
+            </button>
+          </div>
+          <p className="text-[10px] text-amber-900">
+            *Jika diisi, password login akun <strong>{account.name}</strong> di Supabase Auth akan langsung diganti dengan password baru ini.
+          </p>
         </div>
 
         <div className="p-3.5 rounded-xl bg-[#FAF6F0] border border-[#E5D7C4] space-y-2.5">
@@ -2736,6 +2827,12 @@ function EditAccountAccessModal({ account, onClose, onSave }) {
           </label>
         </div>
 
+        {errMsg && (
+          <p className="text-rose-600 font-semibold bg-rose-50 border border-rose-200 px-3 py-2 rounded-xl">
+            {errMsg}
+          </p>
+        )}
+
         <div className="flex justify-end gap-2 pt-2">
           <button
             type="button"
@@ -2746,9 +2843,10 @@ function EditAccountAccessModal({ account, onClose, onSave }) {
           </button>
           <button
             type="submit"
-            className="px-4 py-2 rounded-xl bg-[#1C1512] text-[#FAF5ED] font-extrabold"
+            disabled={saving}
+            className="px-4 py-2 rounded-xl bg-[#1C1512] disabled:opacity-50 text-[#FAF5ED] font-extrabold"
           >
-            Simpan Perubahan Akses
+            {saving ? 'Menyimpan...' : 'Simpan Perubahan Akun'}
           </button>
         </div>
       </form>
@@ -2767,12 +2865,12 @@ function ResetDataModal({ onClose, onConfirmReset }) {
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!isConfirmed || resetting) return;
-    setErrMsg('');
     setResetting(true);
+    setErrMsg('');
     try {
       await onConfirmReset({ deleteCatalogItems });
     } catch (err) {
-      setErrMsg(err?.message || 'Gagal mereset data percobaan.');
+      setErrMsg(err.message || 'Gagal mereset data database.');
     } finally {
       setResetting(false);
     }
@@ -4318,7 +4416,7 @@ function ItemSearchSelect({ items, selectedItemId, onSelectItem }) {
 }
 
 // ============================================================================
-// 9. HALAMAN BARANG MASUK
+// 9. HALAMAN BARANG MASUK (SELURUH BARANG TAMPIL + DEFAULT EXP 1 BULAN)
 // ============================================================================
 
 function BarangMasukPage({
@@ -4334,28 +4432,121 @@ function BarangMasukPage({
 }) {
   const [date, setDate] = useState(() => getTodayIso());
   const [note, setNote] = useState('Penerimaan Mingguan Rabu (Kapital Logistik)');
+  const [defaultBatchCode, setDefaultBatchCode] = useState(
+    () => `DO.${getTodayIso().replace(/-/g, '.')}`
+  );
+  const [defaultExpiryDate, setDefaultExpiryDate] = useState(() =>
+    getOffsetMonthIso(getTodayIso(), 1)
+  );
+  const [searchItem, setSearchItem] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('Semua');
+  const [onlyFilledFilter, setOnlyFilledFilter] = useState(false);
   const staff = `${currentUser.name} (${currentUser.role})`;
 
-  const [rows, setRows] = useState([
-    {
-      rowId: 'r-1',
-      itemId: items[0]?.id || '',
-      qty: '',
-      unit: items[0]?.unit || 'pcs',
-      batchCode: 'DO.2026.12.001',
-      expiryDate: getOffsetDateIso(7),
-    },
-  ]);
+  const [stockInMap, setStockInMap] = useState(() => {
+    const init = {};
+    const initExp = getOffsetMonthIso(getTodayIso(), 1);
+    const initBatch = `DO.${getTodayIso().replace(/-/g, '.')}`;
+    items.forEach((it) => {
+      init[it.id] = {
+        qty: '',
+        unit: it.unit || 'pcs',
+        batchCode: initBatch,
+        expiryDate: initExp,
+        customExp: false,
+        customBatch: false,
+      };
+    });
+    return init;
+  });
 
   useEffect(() => {
-    setRows((prev) =>
-      prev.map((r) =>
-        !r.itemId && items[0]
-          ? { ...r, itemId: items[0].id, unit: items[0].unit || 'pcs' }
-          : r
-      )
-    );
-  }, [items]);
+    setStockInMap((prev) => {
+      const next = { ...prev };
+      items.forEach((it) => {
+        if (!next[it.id]) {
+          next[it.id] = {
+            qty: '',
+            unit: it.unit || 'pcs',
+            batchCode: defaultBatchCode,
+            expiryDate: defaultExpiryDate,
+            customExp: false,
+            customBatch: false,
+          };
+        }
+      });
+      return next;
+    });
+  }, [items, defaultBatchCode, defaultExpiryDate]);
+
+  const handleDateChange = (newDate) => {
+    setDate(newDate);
+    const nextDefaultExp = getOffsetMonthIso(newDate, 1);
+    const nextDefaultBatch = `DO.${newDate.replace(/-/g, '.')}`;
+    setDefaultExpiryDate(nextDefaultExp);
+    setDefaultBatchCode(nextDefaultBatch);
+
+    setStockInMap((prev) => {
+      const next = { ...prev };
+      Object.keys(next).forEach((id) => {
+        next[id] = {
+          ...next[id],
+          expiryDate: next[id].customExp ? next[id].expiryDate : nextDefaultExp,
+          batchCode: next[id].customBatch ? next[id].batchCode : nextDefaultBatch,
+        };
+      });
+      return next;
+    });
+  };
+
+  const handleGlobalExpiryChange = (newGlobalExp) => {
+    setDefaultExpiryDate(newGlobalExp);
+    setStockInMap((prev) => {
+      const next = { ...prev };
+      Object.keys(next).forEach((id) => {
+        if (!next[id].customExp) {
+          next[id] = { ...next[id], expiryDate: newGlobalExp };
+        }
+      });
+      return next;
+    });
+  };
+
+  const handleGlobalBatchChange = (newGlobalBatch) => {
+    setDefaultBatchCode(newGlobalBatch);
+    setStockInMap((prev) => {
+      const next = { ...prev };
+      Object.keys(next).forEach((id) => {
+        if (!next[id].customBatch) {
+          next[id] = { ...next[id], batchCode: newGlobalBatch };
+        }
+      });
+      return next;
+    });
+  };
+
+  const handleItemRowChange = (itemId, field, value) => {
+    setSubmitError('');
+    setStockInMap((prev) => {
+      const current = prev[itemId] || {
+        qty: '',
+        unit: 'pcs',
+        batchCode: defaultBatchCode,
+        expiryDate: defaultExpiryDate,
+        customExp: false,
+        customBatch: false,
+      };
+      return {
+        ...prev,
+        [itemId]: {
+          ...current,
+          [field]: value,
+          ...(field === 'expiryDate' ? { customExp: true } : {}),
+          ...(field === 'batchCode' ? { customBatch: true } : {}),
+        },
+      };
+    });
+  };
 
   const [cropRawImage, setCropRawImage] = useState(null);
   const [isScanningSurat, setIsScanningSurat] = useState(false);
@@ -4363,29 +4554,6 @@ function BarangMasukPage({
   const [submitError, setSubmitError] = useState('');
   const [reversingTrx, setReversingTrx] = useState(null);
   const [editingStockInTrx, setEditingStockInTrx] = useState(null);
-
-  const addRow = () => {
-    const defaultItem = items[0];
-    setRows((prev) => [
-      ...prev,
-      {
-        rowId: `r-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-        itemId: defaultItem?.id || '',
-        qty: '',
-        unit: defaultItem?.unit || 'pcs',
-        batchCode: `DO.2026.12.00${prev.length + 1}`,
-        expiryDate: getOffsetDateIso(7),
-      },
-    ]);
-  };
-
-  const updateRow = (rowId, patch) => {
-    setRows((prev) => prev.map((r) => (r.rowId === rowId ? { ...r, ...patch } : r)));
-  };
-
-  const removeRow = (rowId) => {
-    setRows((prev) => (prev.length > 1 ? prev.filter((r) => r.rowId !== rowId) : prev));
-  };
 
   const handleUploadSurat = (e) => {
     const file = e.target.files?.[0];
@@ -4424,10 +4592,11 @@ Abaikan header alamat, tanggal, nomor DO, tanda tangan, dan ringkasan total di b
           extracted = candidateArray;
         }
       }
-      const doNum = res?.doNumber || 'DO.2026.12.001';
+      const doNum = res?.doNumber || defaultBatchCode || `DO.${date.replace(/-/g, '.')}`;
+      const expOneMonth = getOffsetMonthIso(date, 1);
 
-      const mappedRows = [];
-      const rowByItemId = new Map();
+      const qtyByItemId = new Map();
+      const unitByItemId = new Map();
       const doubtfulNotes = [];
       const unmatchedNames = [];
 
@@ -4435,22 +4604,19 @@ Abaikan header alamat, tanggal, nomor DO, tanda tangan, dan ringkasan total di b
         if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
         const s = String(val ?? '').trim();
         if (!s) return 0;
-        // Jika mengandung koma dan titik (mis. "1.250,5"), titik adalah ribuan & koma adalah desimal
         if (s.includes(',') && s.includes('.')) {
           return Number(s.replace(/\./g, '').replace(',', '.')) || 0;
         }
-        // Jika hanya mengandung koma (mis. "0,5" atau "1,5"), koma adalah desimal
         if (s.includes(',')) {
           return Number(s.replace(',', '.')) || 0;
         }
-        // Jika titik diikuti tepat 3 digit di akhir (mis. "3.000"), anggap pemisah ribuan
         if (/^\d{1,3}(\.\d{3})+$/.test(s)) {
           return Number(s.replace(/\./g, '')) || 0;
         }
         return Number(s) || 0;
       };
 
-      extracted.forEach((m, idx) => {
+      extracted.forEach((m) => {
         const rawKode = m.kode || m.itemCode || m['KODE BARANG'] || '';
         const rawNama = m.nama || m.name || m['NAMA BARANG'] || '';
         const rawQty = parseIndonesianNumber(m.qty ?? m['KTS.'] ?? m.kts ?? 0);
@@ -4462,30 +4628,41 @@ Abaikan header alamat, tanggal, nomor DO, tanda tangan, dan ringkasan total di b
             doubtfulNotes.push(`${found.name}: ${m.catatan}`);
           }
           const addQty = rawQty > 0 ? rawQty : 1;
-          const existingRow = rowByItemId.get(found.id);
-
-          // Gabungkan otomatis jika barang yang sama terbaca lebih dari 1 kali (cegah duplikat)
-          if (existingRow) {
-            existingRow.qty = String(Number((Number(existingRow.qty || 0) + addQty).toFixed(3)));
-          } else {
-            const newRow = {
-              rowId: `scan-${Date.now()}-${idx}`,
-              itemId: found.id,
-              qty: String(addQty),
-              unit: rawSatuan || found.unit,
-              batchCode: doNum,
-              expiryDate: getOffsetDateIso(7),
-            };
-            rowByItemId.set(found.id, newRow);
-            mappedRows.push(newRow);
+          const prevSum = qtyByItemId.get(found.id) || 0;
+          qtyByItemId.set(found.id, Number((prevSum + addQty).toFixed(3)));
+          if (rawSatuan) {
+            unitByItemId.set(found.id, rawSatuan);
           }
         } else if (rawNama || rawKode) {
           unmatchedNames.push(`${rawNama || rawKode} (${rawQty || 1})`);
         }
       });
 
-      if (mappedRows.length > 0) {
-        setRows(mappedRows);
+      if (qtyByItemId.size > 0) {
+        setDefaultBatchCode(doNum);
+        setStockInMap((prev) => {
+          const next = { ...prev };
+          items.forEach((it) => {
+            const matchedQty = qtyByItemId.get(it.id);
+            const baseEntry = next[it.id] || {
+              qty: '',
+              unit: it.unit || 'pcs',
+              batchCode: doNum,
+              expiryDate: expOneMonth,
+              customExp: false,
+              customBatch: false,
+            };
+            next[it.id] = {
+              ...baseEntry,
+              qty: matchedQty !== undefined ? String(matchedQty) : '',
+              unit: unitByItemId.get(it.id) || baseEntry.unit || it.unit || 'pcs',
+              batchCode: doNum,
+              expiryDate: baseEntry.customExp ? baseEntry.expiryDate : expOneMonth,
+            };
+          });
+          return next;
+        });
+
         const extraUnmatched =
           unmatchedNames.length > 0
             ? ` • ${unmatchedNames.length} item belum ada di Daftar Stok (${unmatchedNames.slice(0, 3).join(', ')})`
@@ -4498,8 +4675,8 @@ Abaikan header alamat, tanggal, nomor DO, tanda tangan, dan ringkasan total di b
         showNotice(
           'Surat Jalan Terbaca',
           doubtfulNotes.length > 0
-            ? `${mappedRows.length} barang unik terisi otomatis${extraUnmatched}. Perhatian angka meragukan: ${doubtfulNotes.join('; ')}`
-            : `${mappedRows.length} barang unik yang cocok dengan Daftar Stok otomatis diisikan ke form${extraUnmatched}.`
+            ? `${qtyByItemId.size} barang unik terisi otomatis${extraUnmatched}. Perhatian angka meragukan: ${doubtfulNotes.join('; ')}`
+            : `${qtyByItemId.size} barang unik yang cocok dengan Daftar Stok otomatis diisikan ke tabel di bawah${extraUnmatched}.`
         );
       } else if (extracted.length > 0) {
         showNotice(
@@ -4519,12 +4696,61 @@ Abaikan header alamat, tanggal, nomor DO, tanda tangan, dan ringkasan total di b
     }
   };
 
+  const visibleItems = items.filter((it) => {
+    const matchText =
+      it.name.toLowerCase().includes(searchItem.toLowerCase()) ||
+      (it.itemCode || '').toLowerCase().includes(searchItem.toLowerCase());
+    const matchCat = categoryFilter === 'Semua' || it.category === categoryFilter;
+    const entryQty = Number(stockInMap[it.id]?.qty || 0);
+    const matchFilled = !onlyFilledFilter || entryQty > 0;
+    return matchText && matchCat && matchFilled;
+  });
+
+  const filledEntries = items
+    .map((it) => {
+      const entry = stockInMap[it.id] || {
+        qty: '',
+        unit: it.unit || 'pcs',
+        batchCode: defaultBatchCode,
+        expiryDate: defaultExpiryDate,
+      };
+      return {
+        item: it,
+        qty: Number(entry.qty || 0),
+        unit: entry.unit || it.unit || 'pcs',
+        batchCode: entry.batchCode || defaultBatchCode,
+        expiryDate: entry.expiryDate || defaultExpiryDate,
+      };
+    })
+    .filter((e) => e.qty > 0);
+
+  const handleResetInputs = () => {
+    const expOneMonth = getOffsetMonthIso(date, 1);
+    const batchDefault = `DO.${date.replace(/-/g, '.')}`;
+    setDefaultExpiryDate(expOneMonth);
+    setDefaultBatchCode(batchDefault);
+    setOnlyFilledFilter(false);
+    setSubmitError('');
+
+    const reset = {};
+    items.forEach((it) => {
+      reset[it.id] = {
+        qty: '',
+        unit: it.unit || 'pcs',
+        batchCode: batchDefault,
+        expiryDate: expOneMonth,
+        customExp: false,
+        customBatch: false,
+      };
+    });
+    setStockInMap(reset);
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     setSubmitError('');
-    const validEntries = rows.filter((r) => r.itemId && Number(r.qty) > 0);
-    if (validEntries.length === 0) {
-      setSubmitError('Isi minimal 1 barang dengan jumlah lebih dari 0.');
+    if (filledEntries.length === 0) {
+      setSubmitError('Isi minimal 1 jumlah barang masuk (> 0) pada daftar di bawah sebelum konfirmasi.');
       return;
     }
 
@@ -4533,25 +4759,16 @@ Abaikan header alamat, tanggal, nomor DO, tanda tangan, dan ringkasan total di b
       await onConfirmStockIn({
         date,
         note,
-        entries: validEntries.map((r) => ({
-          itemId: r.itemId,
-          qty: Number(r.qty),
-          unit: r.unit,
-          batchCode: r.batchCode,
-          expiryDate: r.expiryDate,
+        entries: filledEntries.map((ent) => ({
+          itemId: ent.item.id,
+          qty: ent.qty,
+          unit: ent.unit,
+          batchCode: ent.batchCode,
+          expiryDate: ent.expiryDate,
         })),
       });
 
-      setRows([
-        {
-          rowId: `r-${Date.now()}`,
-          itemId: items[0]?.id || '',
-          qty: '',
-          unit: items[0]?.unit || 'pcs',
-          batchCode: 'DO.2026.12.002',
-          expiryDate: getOffsetDateIso(7),
-        },
-      ]);
+      handleResetInputs();
     } catch (err) {
       setSubmitError(err.message || 'Gagal mencatat barang masuk ke Supabase.');
     } finally {
@@ -4574,7 +4791,7 @@ Abaikan header alamat, tanggal, nomor DO, tanda tangan, dan ringkasan total di b
             Upload & Crop Foto Surat Kapitalan
           </h3>
           <p className="text-[11px] text-[#CBBBA8]">
-            Sistem otomatis mencocokkan Kode & Nama Barang yang ada di Daftar Stok lalu langsung mengisi form Barang Masuk di bawah.
+            Sistem otomatis mencocokkan Kode & Nama Barang lalu mengisi kolom Jumlah pada daftar barang di bawah.
           </p>
         </div>
 
@@ -4595,21 +4812,53 @@ Abaikan header alamat, tanggal, nomor DO, tanda tangan, dan ringkasan total di b
         onSubmit={handleSubmit}
         className="bg-white rounded-2xl border border-[#E5D7C4] p-5 shadow-2xs space-y-4"
       >
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pb-3 border-b border-[#F1E8DC]">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
           <div>
-            <label className="block font-bold text-slate-600 mb-1">Tanggal Terima (Rabu)</label>
+            <h3 className="text-sm font-extrabold text-[#1C1512]">
+              Daftar Penerimaan Barang Masuk (Seluruh Bahan Tampil Otomatis)
+            </h3>
+            <p className="text-[11px] text-slate-500">
+              Cukup isi angka <strong>Jumlah Masuk</strong> pada barang yang datang. Tanggal <strong>Expired otomatis diset 1 bulan</strong> dari tanggal terima, namun tetap bisa diubah manual per barang.
+            </p>
+          </div>
+          <span className="px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 font-extrabold self-start sm:self-auto">
+            {filledEntries.length} barang diisi
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 pb-3 border-b border-[#F1E8DC]">
+          <div>
+            <label className="block font-bold text-slate-600 mb-1">Tanggal Terima</label>
             <input
               type="date"
               required
               value={date}
-              onChange={(e) => setDate(e.target.value)}
+              onChange={(e) => handleDateChange(e.target.value)}
               className="w-full px-3 py-2 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-semibold"
             />
           </div>
           <div>
             <label className="block font-bold text-slate-600 mb-1">
-              Petugas Penerima (Sesuai Akun)
+              Default Expired (+1 Bulan)
             </label>
+            <input
+              type="date"
+              value={defaultExpiryDate}
+              onChange={(e) => handleGlobalExpiryChange(e.target.value)}
+              className="w-full px-3 py-2 bg-[#FAF5ED] text-slate-900 border border-[#C88A3B] rounded-xl font-bold"
+            />
+          </div>
+          <div>
+            <label className="block font-bold text-slate-600 mb-1">Default Batch / No. DO</label>
+            <input
+              type="text"
+              value={defaultBatchCode}
+              onChange={(e) => handleGlobalBatchChange(e.target.value)}
+              className="w-full px-3 py-2 bg-white text-slate-900 border border-[#DFD2C0] rounded-xl font-mono font-semibold"
+            />
+          </div>
+          <div>
+            <label className="block font-bold text-slate-600 mb-1">Petugas Penerima</label>
             <input
               type="text"
               readOnly
@@ -4619,7 +4868,7 @@ Abaikan header alamat, tanggal, nomor DO, tanda tangan, dan ringkasan total di b
             />
           </div>
           <div>
-            <label className="block font-bold text-slate-600 mb-1">Keterangan / No. DO</label>
+            <label className="block font-bold text-slate-600 mb-1">Keterangan / Sumber</label>
             <input
               type="text"
               value={note}
@@ -4629,90 +4878,152 @@ Abaikan header alamat, tanggal, nomor DO, tanda tangan, dan ringkasan total di b
           </div>
         </div>
 
-        <div className="space-y-2.5">
-          {rows.map((row) => (
-            <div
-              key={row.rowId}
-              className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 p-3 rounded-xl bg-[#FAF6F0]/70 border border-[#E5D7C4] items-end"
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
+          <div className="relative flex-1 max-w-xs">
+            <Search className="w-3.5 h-3.5 text-[#9E8870] absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchItem}
+              onChange={(e) => setSearchItem(e.target.value)}
+              placeholder="Cari kode atau nama barang..."
+              className="w-full pl-8 pr-3 py-1.5 bg-white text-slate-900 border border-[#DFD2C0] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#C88A3B]"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {['Semua', 'Basah', 'Kering'].map((cat) => (
+              <button
+                key={cat}
+                type="button"
+                onClick={() => setCategoryFilter(cat)}
+                className={`px-3 py-1 rounded-lg font-semibold border transition-colors ${
+                  categoryFilter === cat
+                    ? 'bg-[#1C1512] text-[#FAF5ED] border-[#1C1512]'
+                    : 'bg-[#FAF5ED] text-[#5C4B3E] border-[#E5D7C4] hover:bg-[#F3E9DB]'
+                }`}
+              >
+                {cat}
+              </button>
+            ))}
+
+            <button
+              type="button"
+              onClick={() => setOnlyFilledFilter((v) => !v)}
+              className={`px-3 py-1 rounded-lg font-bold border transition-colors ${
+                onlyFilledFilter
+                  ? 'bg-emerald-700 text-white border-emerald-700'
+                  : 'bg-white text-emerald-800 border-emerald-300 hover:bg-emerald-50'
+              }`}
             >
-              <div className="lg:col-span-4">
-                <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                  Kode / Nama Barang
-                </label>
-                <ItemSearchSelect
-                  items={items}
-                  selectedItemId={row.itemId}
-                  onSelectItem={(it) =>
-                    updateRow(row.rowId, { itemId: it.id, unit: it.unit || 'pcs' })
-                  }
-                />
-              </div>
+              {onlyFilledFilter
+                ? `Menampilkan Terisi (${filledEntries.length})`
+                : `Filter Terisi (${filledEntries.length})`}
+            </button>
+          </div>
+        </div>
 
-              <div className="lg:col-span-2">
-                <label className="block text-[11px] font-bold text-slate-600 mb-1">Jumlah</label>
-                <input
-                  type="number"
-                  step="any"
-                  min="0"
-                  required
-                  placeholder="0"
-                  value={row.qty}
-                  onChange={(e) => updateRow(row.rowId, { qty: e.target.value })}
-                  className="w-full px-3 py-1.5 bg-white text-slate-900 border border-[#DFD2C0] rounded-lg font-extrabold"
-                />
-              </div>
+        <div className="overflow-x-auto border border-[#E5D7C4] rounded-xl max-h-[62vh]">
+          <table className="w-full text-left border-collapse">
+            <thead className="sticky top-0 z-10">
+              <tr className="bg-gradient-to-r from-[#F9F3EA] to-[#F3E9DB] border-b border-[#E5D7C4] text-[#4A3B31]">
+                <th className="py-2.5 px-3 font-semibold">Kode Barang</th>
+                <th className="py-2.5 px-3 font-semibold">Nama Barang</th>
+                <th className="py-2.5 px-3 font-semibold text-right">Stok Saat Ini</th>
+                <th className="py-2.5 px-3 font-semibold w-28">Jumlah Masuk</th>
+                <th className="py-2.5 px-3 font-semibold w-24">Satuan</th>
+                <th className="py-2.5 px-3 font-semibold w-40">Tanggal Expired</th>
+                <th className="py-2.5 px-3 font-semibold w-36">Batch / No. DO</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {visibleItems.map((it) => {
+                const entry = stockInMap[it.id] || {
+                  qty: '',
+                  unit: it.unit || 'pcs',
+                  batchCode: defaultBatchCode,
+                  expiryDate: defaultExpiryDate,
+                  customExp: false,
+                };
+                const numQty = Number(entry.qty || 0);
+                const isFilled = numQty > 0;
 
-              <div className="lg:col-span-1">
-                <label className="block text-[11px] font-bold text-slate-600 mb-1">Satuan</label>
-                <input
-                  list={`in-unit-${row.rowId}`}
-                  value={row.unit}
-                  onChange={(e) => updateRow(row.rowId, { unit: e.target.value })}
-                  className="w-full px-2.5 py-1.5 bg-white text-slate-900 border border-[#DFD2C0] rounded-lg font-semibold"
-                />
-                <datalist id={`in-unit-${row.rowId}`}>
-                  {UNIT_OPTIONS.map((u) => (
-                    <option key={u} value={u} />
-                  ))}
-                </datalist>
-              </div>
-
-              <div className="lg:col-span-2">
-                <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                  Batch / No. DO
-                </label>
-                <input
-                  type="text"
-                  value={row.batchCode}
-                  onChange={(e) => updateRow(row.rowId, { batchCode: e.target.value })}
-                  className="w-full px-2.5 py-1.5 bg-white text-slate-900 border border-[#DFD2C0] rounded-lg font-mono"
-                />
-              </div>
-
-              <div className="lg:col-span-2">
-                <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                  Tanggal Expired
-                </label>
-                <input
-                  type="date"
-                  value={row.expiryDate}
-                  onChange={(e) => updateRow(row.rowId, { expiryDate: e.target.value })}
-                  className="w-full px-2.5 py-1.5 bg-white text-slate-900 border border-[#DFD2C0] rounded-lg font-semibold"
-                />
-              </div>
-
-              <div className="lg:col-span-1 flex justify-end">
-                <button
-                  type="button"
-                  onClick={() => removeRow(row.rowId)}
-                  className="p-2 rounded-lg border border-slate-200 bg-white hover:bg-rose-50 text-rose-600"
-                  title="Hapus Baris"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-          ))}
+                return (
+                  <tr
+                    key={it.id}
+                    className={isFilled ? 'bg-emerald-50/55' : 'hover:bg-[#FAF6F0]/60'}
+                  >
+                    <td className="py-2 px-3 font-mono text-[11px] text-slate-500">
+                      {it.itemCode}
+                    </td>
+                    <td className="py-2 px-3">
+                      <span className="font-bold text-[#1C1512]">{it.name}</span>
+                      <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-[#F5EFE6] text-[#7A6858]">
+                        {it.category}
+                      </span>
+                    </td>
+                    <td className="py-2 px-3 text-right font-semibold text-slate-600">
+                      {it.stock} {it.unit}
+                    </td>
+                    <td className="py-2 px-3">
+                      <input
+                        type="number"
+                        step="any"
+                        min="0"
+                        placeholder="0"
+                        value={entry.qty}
+                        onChange={(e) => handleItemRowChange(it.id, 'qty', e.target.value)}
+                        className={`w-full px-2.5 py-1.5 bg-white text-slate-900 border rounded-lg font-extrabold focus:outline-none focus:ring-2 ${
+                          isFilled
+                            ? 'border-emerald-500 focus:ring-emerald-500 text-emerald-800'
+                            : 'border-[#DFD2C0] focus:ring-[#C88A3B]'
+                        }`}
+                      />
+                    </td>
+                    <td className="py-2 px-3">
+                      <input
+                        list={`in-unit-${it.id}`}
+                        value={entry.unit}
+                        onChange={(e) => handleItemRowChange(it.id, 'unit', e.target.value)}
+                        className="w-full px-2 py-1.5 bg-[#FAF6F0] text-slate-900 border border-[#DFD2C0] rounded-lg font-semibold focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#C88A3B]"
+                      />
+                      <datalist id={`in-unit-${it.id}`}>
+                        {UNIT_OPTIONS.map((u) => (
+                          <option key={u} value={u} />
+                        ))}
+                      </datalist>
+                    </td>
+                    <td className="py-2 px-3">
+                      <input
+                        type="date"
+                        value={entry.expiryDate}
+                        onChange={(e) => handleItemRowChange(it.id, 'expiryDate', e.target.value)}
+                        className={`w-full px-2.5 py-1.5 bg-white text-slate-900 border rounded-lg font-semibold focus:outline-none focus:ring-2 focus:ring-[#C88A3B] ${
+                          entry.customExp ? 'border-[#C88A3B] bg-amber-50/40' : 'border-[#DFD2C0]'
+                        }`}
+                      />
+                    </td>
+                    <td className="py-2 px-3">
+                      <input
+                        type="text"
+                        value={entry.batchCode}
+                        onChange={(e) => handleItemRowChange(it.id, 'batchCode', e.target.value)}
+                        className="w-full px-2.5 py-1.5 bg-white text-slate-900 border border-[#DFD2C0] rounded-lg font-mono text-[11px]"
+                      />
+                    </td>
+                  </tr>
+                );
+              })}
+              {visibleItems.length === 0 && (
+                <tr>
+                  <td colSpan={7} className="py-6 text-center text-slate-400">
+                    {onlyFilledFilter
+                      ? 'Belum ada baris barang yang diisi jumlahnya.'
+                      : 'Barang tidak ditemukan di daftar stok.'}
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
         </div>
 
         {submitError && (
@@ -4725,11 +5036,10 @@ Abaikan header alamat, tanggal, nomor DO, tanda tangan, dan ringkasan total di b
         <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
           <button
             type="button"
-            onClick={addRow}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#D8CBB8] bg-[#FAF5ED] hover:bg-[#F3E9DB] text-[#1C1512] font-bold"
+            onClick={handleResetInputs}
+            className="px-3.5 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 font-semibold text-slate-600"
           >
-            <Plus className="w-4 h-4 text-[#C88A3B]" />
-            <span>Tambah Baris Barang</span>
+            Reset Input
           </button>
 
           <button
@@ -4739,7 +5049,9 @@ Abaikan header alamat, tanggal, nomor DO, tanda tangan, dan ringkasan total di b
           >
             <Check className="w-4 h-4" />
             <span>
-              {submitting ? 'Menyimpan ke Database...' : 'Konfirmasi & Simpan Barang Masuk'}
+              {submitting
+                ? 'Menyimpan ke Database...'
+                : `Konfirmasi & Simpan Barang Masuk (${filledEntries.length} Barang)`}
             </span>
           </button>
         </div>
@@ -5101,6 +5413,10 @@ Kembalikan JSON dengan format:
     })
     .filter((e) => e.qty > 0);
 
+  const negativeStockEntries = filledEntries.filter(
+    (ent) => ent.qty > Number(ent.item.stock || 0)
+  );
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     setValidationError('');
@@ -5112,15 +5428,6 @@ Kembalikan JSON dengan format:
       return;
     }
 
-    for (const ent of filledEntries) {
-      if (ent.qty > Number(ent.item.stock || 0)) {
-        setValidationError(
-          `Jumlah pemakaian "${ent.item.name}" (${ent.qty} ${ent.unit}) melebihi stok tersedia (${ent.item.stock} ${ent.item.unit}).`
-        );
-        return;
-      }
-    }
-
     setSubmitting(true);
     try {
       await onSubmitUsage({
@@ -5130,7 +5437,12 @@ Kembalikan JSON dengan format:
           itemId: ent.item.id,
           qty: ent.qty,
           unit: ent.unit,
-          note: ent.note,
+          note:
+            ent.qty > Number(ent.item.stock || 0)
+              ? `${ent.note ? `${ent.note} • ` : ''}[Stok Minus: ${Number(
+                  (Number(ent.item.stock || 0) - ent.qty).toFixed(3)
+                )} ${ent.unit}]`
+              : ent.note,
         })),
       });
 
@@ -5284,7 +5596,8 @@ Kembalikan JSON dengan format:
                   note: '',
                 };
                 const numQty = Number(entry.qty || 0);
-                const isOver = numQty > Number(it.stock || 0);
+                const projectedStock = Number((Number(it.stock || 0) - numQty).toFixed(3));
+                const isOver = numQty > 0 && projectedStock < 0;
                 const isFilled = numQty > 0;
 
                 return (
@@ -5292,7 +5605,7 @@ Kembalikan JSON dengan format:
                     key={it.id}
                     className={
                       isOver
-                        ? 'bg-rose-50/60'
+                        ? 'bg-amber-50/75'
                         : isFilled
                         ? 'bg-emerald-50/40'
                         : 'hover:bg-[#FAF6F0]/60'
@@ -5307,7 +5620,11 @@ Kembalikan JSON dengan format:
                         {it.category}
                       </span>
                     </td>
-                    <td className="py-2 px-3 text-right font-semibold text-slate-600">
+                    <td
+                      className={`py-2 px-3 text-right font-semibold ${
+                        Number(it.stock || 0) < 0 ? 'text-rose-600 font-extrabold' : 'text-slate-600'
+                      }`}
+                    >
                       {it.stock} {it.unit}
                     </td>
                     <td className="py-2 px-3">
@@ -5320,12 +5637,17 @@ Kembalikan JSON dengan format:
                         onChange={(e) => handleRowChange(it.id, 'qty', e.target.value)}
                         className={`w-full px-2.5 py-1.5 bg-white text-slate-900 border rounded-lg font-extrabold focus:outline-none focus:ring-2 ${
                           isOver
-                            ? 'border-rose-400 focus:ring-rose-500 text-rose-700'
+                            ? 'border-amber-500 focus:ring-amber-500 text-amber-800'
                             : isFilled
                             ? 'border-emerald-400 focus:ring-emerald-500'
                             : 'border-[#DFD2C0] focus:ring-[#C88A3B]'
                         }`}
                       />
+                      {isOver && (
+                        <p className="text-[10px] font-bold text-amber-800 mt-1">
+                          Sisa stok: {projectedStock} {it.unit}
+                        </p>
+                      )}
                     </td>
                     <td className="py-2 px-3">
                       <input
@@ -5362,6 +5684,30 @@ Kembalikan JSON dengan format:
             </tbody>
           </table>
         </div>
+
+        {negativeStockEntries.length > 0 && (
+          <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 flex items-start gap-2 font-semibold">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-extrabold">
+                Catatan Stok Minus ({negativeStockEntries.length} barang melebihi stok sistem):
+              </p>
+              <p className="text-[11px] mt-0.5">
+                Input tetap dapat disimpan agar laporan shift tidak terhambat. Saldo barang berikut akan menjadi negatif dan otomatis tertutup saat barang masuk diinput:{' '}
+                <strong>
+                  {negativeStockEntries
+                    .map(
+                      (e) =>
+                        `${e.item.name} (${Number(
+                          (Number(e.item.stock || 0) - e.qty).toFixed(3)
+                        )} ${e.unit})`
+                    )
+                    .join(', ')}
+                </strong>
+              </p>
+            </div>
+          </div>
+        )}
 
         {validationError && (
           <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 flex items-center gap-2 font-medium">
@@ -6520,7 +6866,6 @@ function ImageCropModal({ imageSrc, onCancel, onConfirmCrop }) {
 
   const renderUpscaledScanCanvas = (img, sx, sy, sw, sh) => {
     const longestSide = Math.max(sw, sh);
-    // Upscale otomatis jika hasil crop di HP kecil (< 1800px), hingga maks 2200px dengan kontras tajam
     const targetLongest =
       longestSide < 1800
         ? Math.min(2200, Math.max(1600, longestSide * 2))
@@ -6620,7 +6965,6 @@ function ImageCropModal({ imageSrc, onCancel, onConfirmCrop }) {
               }}
               className="absolute border-2 border-[#D9A760] bg-white/10 shadow-[0_0_0_9999px_rgba(0,0,0,0.5)] cursor-move touch-none"
             >
-              {/* Garis bantu grid 3x3 */}
               <div className="absolute inset-0 grid grid-cols-3 grid-rows-3 pointer-events-none">
                 <div className="border-r border-b border-white/25" />
                 <div className="border-r border-b border-white/25" />
@@ -6633,7 +6977,6 @@ function ImageCropModal({ imageSrc, onCancel, onConfirmCrop }) {
                 <div />
               </div>
 
-              {/* 4 Sudut Tarik Besar (Mudah Disentuh Jari di HP) */}
               <div
                 onMouseDown={(e) => handlePointerStart(e, 'nw')}
                 onTouchStart={(e) => handlePointerStart(e, 'nw')}
@@ -7133,6 +7476,15 @@ function getOffsetDateIso(offsetDays) {
   return toIsoString(dt);
 }
 
+function getOffsetMonthIso(baseIso, offsetMonths = 1) {
+  const p = parseIsoParts(baseIso) || parseIsoParts(getTodayIso());
+  const targetYear = p.y;
+  const targetMonthIndex = p.m - 1 + offsetMonths;
+  const lastDayOfTargetMonth = new Date(targetYear, targetMonthIndex + 1, 0).getDate();
+  const clampedDay = Math.min(p.d, lastDayOfTargetMonth);
+  return toIsoString(new Date(targetYear, targetMonthIndex, clampedDay));
+}
+
 function getStartOfMonthIso() {
   const dt = new Date();
   return toIsoString(new Date(dt.getFullYear(), dt.getMonth(), 1));
@@ -7221,7 +7573,13 @@ function getPeriodRange(mode) {
 function getStockStatus(item) {
   const stock = Number(item.stock || 0);
   const min = Number(item.minStock || 0);
-  if (stock <= 0) {
+  if (stock < 0) {
+    return {
+      label: 'Minus',
+      badgeClass: 'bg-rose-100 text-rose-800 border-rose-300',
+    };
+  }
+  if (stock === 0) {
     return {
       label: 'Habis',
       badgeClass: 'bg-rose-50 text-rose-700 border-rose-200',
@@ -7551,4 +7909,4 @@ function downloadUsageChartImage({ usageRanking, periodLabel, cutoffIso, todayIs
       triggerBlobDownload(blob, `Grafik_Pemakaian_APK_Salatiga_${todayIso}.png`);
     }
   }, 'image/png');
-          }
+              }
