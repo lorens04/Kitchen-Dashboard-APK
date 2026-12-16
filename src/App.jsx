@@ -4922,7 +4922,7 @@ Abaikan header alamat, tanggal, nomor DO, tanda tangan, dan ringkasan total di b
           </div>
         </div>
 
-        <div className="overflow-x-auto border border-[#E5D7C4] rounded-xl max-h-[62vh]">
+        <div className="overflow-x-auto max-h-[62vh] border border-[#E5D7C4] rounded-xl">
           <table className="w-full text-left border-collapse">
             <thead className="sticky top-0 z-10">
               <tr className="bg-gradient-to-r from-[#F9F3EA] to-[#F3E9DB] border-b border-[#E5D7C4] text-[#4A3B31]">
@@ -5574,16 +5574,16 @@ Kembalikan JSON dengan format:
           </div>
         </div>
 
-        <div className="overflow-x-auto border border-[#E5D7C4] rounded-xl">
+        <div className="overflow-x-auto max-h-[55vh] h-[440px] overflow-y-auto border border-[#E5D7C4] rounded-xl relative">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="bg-gradient-to-r from-[#F9F3EA] to-[#F3E9DB] border-b border-[#E5D7C4] text-[#4A3B31]">
-                <th className="py-2.5 px-3 font-semibold">Kode Barang</th>
-                <th className="py-2.5 px-3 font-semibold">Nama Barang</th>
-                <th className="py-2.5 px-3 font-semibold text-right">Stok Tersedia</th>
-                <th className="py-2.5 px-3 font-semibold w-28">Pemakaian</th>
-                <th className="py-2.5 px-3 font-semibold w-28">Satuan</th>
-                <th className="py-2.5 px-3 font-semibold min-w-[200px]">
+              <tr className="bg-[#F5EDE2] border-b border-[#E5D7C4] text-[#4A3B31]">
+                <th className="sticky top-0 z-20 bg-[#F5EDE2] py-2.5 px-3 font-semibold">Kode Barang</th>
+                <th className="sticky top-0 z-20 bg-[#F5EDE2] py-2.5 px-3 font-semibold">Nama Barang</th>
+                <th className="sticky top-0 z-20 bg-[#F5EDE2] py-2.5 px-3 font-semibold text-right">Stok Tersedia</th>
+                <th className="sticky top-0 z-20 bg-[#F5EDE2] py-2.5 px-3 font-semibold w-28">Pemakaian</th>
+                <th className="sticky top-0 z-20 bg-[#F5EDE2] py-2.5 px-3 font-semibold w-28">Satuan</th>
+                <th className="sticky top-0 z-20 bg-[#F5EDE2] py-2.5 px-3 font-semibold min-w-[200px]">
                   Catatan Shift (Opsional)
                 </th>
               </tr>
@@ -5990,9 +5990,9 @@ function EvaluasiMingguanPage({
           </div>
         </div>
 
-        <div className="overflow-x-auto border border-[#E5D7C4] rounded-xl">
+        <div className="overflow-x-auto max-h-[62vh] border border-[#E5D7C4] rounded-xl">
           <table className="w-full text-left border-collapse">
-            <thead>
+            <thead className="sticky top-0 z-10">
               <tr className="bg-gradient-to-r from-[#F9F3EA] to-[#F3E9DB] border-b border-[#E5D7C4] text-[#4A3B31]">
                 <th className="py-2.5 px-3 font-semibold">Kode / Nama Barang</th>
                 <th className="py-2.5 px-3 font-semibold text-center">In (Tgl)</th>
@@ -6357,9 +6357,9 @@ function StockOpnamePage({
           </div>
         </div>
 
-        <div className="overflow-x-auto border border-[#E5D7C4] rounded-xl">
+        <div className="overflow-x-auto max-h-[62vh] border border-[#E5D7C4] rounded-xl">
           <table className="w-full text-left border-collapse">
-            <thead>
+            <thead className="sticky top-0 z-10">
               <tr className="bg-gradient-to-r from-[#F9F3EA] to-[#F3E9DB] border-b border-[#E5D7C4] text-[#4A3B31]">
                 <th className="py-2.5 px-3 font-semibold">Kode / Nama Barang</th>
                 <th className="py-2.5 px-3 font-semibold text-center">In (Tgl)</th>
@@ -7909,4 +7909,4 @@ function downloadUsageChartImage({ usageRanking, periodLabel, cutoffIso, todayIs
       triggerBlobDownload(blob, `Grafik_Pemakaian_APK_Salatiga_${todayIso}.png`);
     }
   }, 'image/png');
-            }
+                }
