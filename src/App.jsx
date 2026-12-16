@@ -405,6 +405,14 @@ function createSupabaseRestClient(baseUrl, anonKey, options = {}) {
         state.filters.push(`${encodeURIComponent(col)}=eq.${encodeURIComponent(val)}`);
         return builder;
       },
+      neq(col, val) {
+        state.filters.push(`${encodeURIComponent(col)}=neq.${encodeURIComponent(val)}`);
+        return builder;
+      },
+      not(col, op, val) {
+        state.filters.push(`${encodeURIComponent(col)}=not.${op}.${encodeURIComponent(val)}`);
+        return builder;
+      },
       in(col, vals) {
         const list = (vals || []).map((v) => `"${String(v).replace(/"/g, '\\"')}"`).join(',');
         state.filters.push(`${encodeURIComponent(col)}=in.(${encodeURIComponent(list)})`);
@@ -1727,12 +1735,51 @@ export default function App() {
       return;
     }
 
-    const { error } = await supabase.rpc('reset_kitchen_trial_data', {
+    // 1. Coba jalankan via RPC resmi di Supabase
+    const { error: rpcError } = await supabase.rpc('reset_kitchen_trial_data', {
       p_delete_items: Boolean(deleteCatalogItems),
     });
-    if (error) throw new Error(error.message);
+
+    // 2. Jika fungsi RPC belum dibuat di SQL Editor, lakukan pembersihan langsung per tabel sebagai cadangan
+    if (rpcError) {
+      const dummyId = '00000000-0000-0000-0000-000000000000';
+      const delSteps = [
+        supabase.from('stock_opname_items').delete().neq('id', dummyId),
+        supabase.from('stock_opname_sessions').delete().neq('id', dummyId),
+        supabase.from('weekly_evaluations').delete().neq('id', dummyId),
+        supabase.from('stock_transactions').delete().neq('id', dummyId),
+        supabase.from('batch_balances').delete().neq('id', dummyId),
+      ];
+
+      const stepResults = await Promise.all(delSteps);
+      const firstErr = stepResults.find((r) => r.error)?.error;
+      if (firstErr) {
+        throw new Error(rpcError.message || firstErr.message);
+      }
+
+      if (deleteCatalogItems) {
+        await supabase.from('inventory_stock').delete().neq('item_id', dummyId);
+        const { error: delItemsErr } = await supabase
+          .from('inventory_items')
+          .delete()
+          .neq('id', dummyId);
+        if (delItemsErr) throw new Error(delItemsErr.message);
+      } else {
+        const { error: zeroStockErr } = await supabase
+          .from('inventory_stock')
+          .update({ current_stock: 0, updated_at: new Date().toISOString() })
+          .neq('item_id', dummyId);
+        if (zeroStockErr) throw new Error(zeroStockErr.message);
+      }
+    }
+
     await refreshAllData();
-    showNotice('Reset Data Selesai', 'Seluruh data percobaan berhasil dibersihkan.');
+    showNotice(
+      'Reset Data Selesai',
+      deleteCatalogItems
+        ? 'Seluruh riwayat transaksi dan daftar stok barang berhasil dihapus.'
+        : 'Seluruh riwayat transaksi dibersihkan dan saldo stok direset ke 0.'
+    );
   };
 
   const handleReverseTransaction = async (trx, reversalReason) => {
@@ -2719,18 +2766,15 @@ function ResetDataModal({ onClose, onConfirmReset }) {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!name.trim()) return;
+    if (!isConfirmed || resetting) return;
+    setErrMsg('');
+    setResetting(true);
     try {
-      await onSave({
-        itemCode: itemCode.trim() || 'KTC-001',
-        name: name.trim(),
-        category,
-        stock: Number(stock || 0),
-        unit: unit.trim() || 'pcs',
-        minStock: Number(minStock || 0),
-      });
+      await onConfirmReset({ deleteCatalogItems });
     } catch (err) {
-      window.console?.error(err);
+      setErrMsg(err?.message || 'Gagal mereset data percobaan.');
+    } finally {
+      setResetting(false);
     }
   };
 
@@ -7507,4 +7551,4 @@ function downloadUsageChartImage({ usageRanking, periodLabel, cutoffIso, todayIs
       triggerBlobDownload(blob, `Grafik_Pemakaian_APK_Salatiga_${todayIso}.png`);
     }
   }, 'image/png');
-                 }
+          }
