@@ -763,15 +763,63 @@ const APK_SALATIGA_SEED_CATALOG = [
   { itemCode: 'SC-BLG-KTC-001', name: 'SAUCE BOLOGNAISE', category: 'Basah', unit: 'pcs', minStock: 10 },
 ];
 
+const CHRISTMAS_SNOWFLAKES = [
+  { left: '3%', size: '11px', duration: '14s', delay: '0s', opacity: 0.45 },
+  { left: '8%', size: '14px', duration: '18s', delay: '3s', opacity: 0.5 },
+  { left: '13%', size: '10px', duration: '15s', delay: '6s', opacity: 0.35 },
+  { left: '19%', size: '13px', duration: '20s', delay: '1.5s', opacity: 0.48 },
+  { left: '24%', size: '9px', duration: '13s', delay: '4.5s', opacity: 0.32 },
+  { left: '29%', size: '15px', duration: '22s', delay: '2s', opacity: 0.42 },
+  { left: '35%', size: '10px', duration: '16s', delay: '7s', opacity: 0.36 },
+  { left: '40%', size: '12px', duration: '19s', delay: '0.5s', opacity: 0.46 },
+  { left: '46%', size: '14px', duration: '17s', delay: '5s', opacity: 0.4 },
+  { left: '51%', size: '9px', duration: '14s', delay: '8.5s', opacity: 0.34 },
+  { left: '56%', size: '13px', duration: '21s', delay: '2.5s', opacity: 0.45 },
+  { left: '62%', size: '11px', duration: '15s', delay: '6.5s', opacity: 0.38 },
+  { left: '67%', size: '15px', duration: '23s', delay: '1s', opacity: 0.44 },
+  { left: '72%', size: '10px', duration: '16s', delay: '4s', opacity: 0.35 },
+  { left: '77%', size: '13px', duration: '18s', delay: '7.5s', opacity: 0.48 },
+  { left: '82%', size: '9px', duration: '14s', delay: '3.5s', opacity: 0.32 },
+  { left: '87%', size: '14px', duration: '20s', delay: '0.8s', opacity: 0.42 },
+  { left: '91%', size: '11px', duration: '17s', delay: '5.5s', opacity: 0.38 },
+  { left: '95%', size: '12px', duration: '19s', delay: '2.2s', opacity: 0.45 },
+  { left: '98%', size: '10px', duration: '15s', delay: '8s', opacity: 0.34 },
+];
+
+function ChristmasSnowOverlay() {
+  return (
+    <div className="apk-snow-layer" aria-hidden="true">
+      {CHRISTMAS_SNOWFLAKES.map((flake, idx) => (
+        <span
+          key={idx}
+          className="apk-snowflake"
+          style={{
+            left: flake.left,
+            fontSize: flake.size,
+            animationDuration: flake.duration,
+            animationDelay: flake.delay,
+            opacity: flake.opacity,
+          }}
+        >
+          ❄
+        </span>
+      ))}
+    </div>
+  );
+}
+
 function ApkLogoMark({ compact = false }) {
   return (
     <div className="inline-flex items-center gap-2.5 bg-[#2A201B] border border-[#4A382D] px-3 py-1.5 rounded-xl select-none">
       <span
-        className={`font-black tracking-tighter text-white ${
+        className={`inline-flex items-center gap-1 font-black tracking-tighter text-white ${
           compact ? 'text-lg' : 'text-xl'
         }`}
       >
-        APK
+        <span>APK</span>
+        <span className={compact ? 'text-sm' : 'text-base'} aria-hidden="true">
+          🎄
+        </span>
       </span>
       <div className="flex flex-col text-[8px] font-extrabold uppercase leading-tight text-[#D9A760]">
         <span>ANAK</span>
@@ -1040,6 +1088,8 @@ export default function App() {
   const [dataError, setDataError] = useState('');
   const [notice, setNotice] = useState(null);
   const [cloudApiKeySynced, setCloudApiKeySynced] = useState(false);
+  const [christmasMode, setChristmasMode] = useState(true);
+  const [showChristmasBanner, setShowChristmasBanner] = useState(true);
 
   const showNotice = useCallback((title, message) => {
     setNotice({ title, message });
@@ -2407,6 +2457,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#FAF6F0] text-[#1C1512] flex flex-col lg:flex-row">
+      {christmasMode && <ChristmasSnowOverlay />}
       <aside className="lg:w-64 lg:sticky lg:top-0 lg:h-screen bg-[#1C1512] text-[#FAF5ED] flex flex-col justify-between shrink-0 border-b lg:border-b-0 lg:border-r border-[#33261F] z-20">
         <div className="p-5 space-y-6 lg:flex-1 lg:overflow-y-auto">
           <div className="flex items-center justify-between lg:block">
@@ -2527,12 +2578,49 @@ export default function App() {
               <span>Aktifkan Notif</span>
             </button>
 
+            <button
+              type="button"
+              onClick={() =>
+                setChristmasMode((prev) => {
+                  const next = !prev;
+                  if (next) setShowChristmasBanner(true);
+                  return next;
+                })
+              }
+              className={`inline-flex items-center gap-1.5 text-xs font-bold px-3 py-2 rounded-xl border transition-colors ${
+                christmasMode
+                  ? 'bg-[#7F1D1D] hover:bg-[#991B1B] text-[#FAF5ED] border-[#D9A760]/60'
+                  : 'bg-[#FAF5ED] hover:bg-[#F3E9DB] text-[#5C4B3E] border-[#E5D7C4]'
+              }`}
+              title={christmasMode ? 'Matikan efek Natal' : 'Nyalakan efek Natal'}
+            >
+              <span aria-hidden="true">❄️</span>
+              <span>Natal</span>
+            </button>
+
             <div className="flex items-center gap-2 text-xs font-bold text-[#5C4B3E] bg-[#FAF5ED] border border-[#E5D7C4] px-3.5 py-2 rounded-xl">
               <Clock className="w-4 h-4 text-[#C88A3B]" />
               <span>{formatFullDayDateID(getTodayIso())}</span>
             </div>
           </div>
         </header>
+
+        {christmasMode && showChristmasBanner && (
+          <div className="bg-gradient-to-r from-[#7F1D1D] via-[#991B1B] to-[#7F1D1D] text-[#FAF5ED] border border-[#D9A760]/40 rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3 text-xs shadow-2xs">
+            <p className="font-bold leading-snug">
+              🎄 Selamat Natal &amp; Tahun Baru 2027 • Terima kasih atas kerja keras Tim Kitchen APK Salatiga! ✨
+            </p>
+            <button
+              type="button"
+              onClick={() => setShowChristmasBanner(false)}
+              className="p-1 rounded-lg hover:bg-white/10 text-[#FAF5ED]/85 hover:text-white shrink-0 transition-colors"
+              aria-label="Tutup banner Natal"
+              title="Tutup banner"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         {dataError && (
           <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 flex items-start justify-between gap-3 text-xs">
