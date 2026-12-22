@@ -1,0 +1,32 @@
+@keyframes apk-snow-fall {
+  0% {
+    transform: translate3d(0, -10vh, 0) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(18px, 50vh, 0) rotate(180deg);
+  }
+  100% {
+    transform: translate3d(-12px, 110vh, 0) rotate(360deg);
+  }
+}
+
+.apk-snow-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 40;
+}
+
+.apk-snowflake {
+  position: absolute;
+  top: -10vh;
+  color: #ffffff;
+  text-shadow: 0 0 6px rgba(217, 167, 96, 0.55), 0 0 2px rgba(28, 21, 18, 0.25);
+  user-select: none;
+  pointer-events: none;
+  will-change: transform;
+  animation-name: apk-snow-fall;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
