@@ -1,0 +1,8 @@
+{
+  "name": "APK Kitchen Stock",
+  "short_name": "APK Stock",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#1C1512",
+  "theme_color": "#C88A3B"
+}
